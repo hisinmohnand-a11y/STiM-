@@ -1,12 +1,12 @@
 import { useEffect, useMemo, useState } from "react";
 import {
   Download,
-  Film,
+  FileText,
   Gamepad2,
   Globe,
   GraduationCap,
-  Image as ImageIcon,
   Layers,
+  Lock,
   MessageCircle,
   MessageSquare,
   Music2,
@@ -42,7 +42,7 @@ interface VaultDrawerProps {
   onDeleteChat: (id: string) => void;
   onClearChats: () => void;
   onDeleteMedia: (id: string) => void;
-  onClearMediaKind: (kind: "image" | "video") => void;
+  onClearMediaKind: (kind: "image" | "video" | "pdf") => void;
   onLaunchApp: (appId: string) => void;
   onLaunchGame: (game: SavedAppItem) => void;
   onOpenHomeworkItem: (item: SavedHomeworkItem) => void;
@@ -61,25 +61,23 @@ interface VaultDrawerProps {
   onOpenWebsiteBuilder: () => void;
   onOpenGameStudio: () => void;
   onOpenHomework: () => void;
-  onOpenImageStudio: () => void;
-  onOpenVideoStudio: () => void;
   onOpenSongStudio: () => void;
   onOpenSocialAutoReply: () => void;
   onOpenPayments: () => void;
   onOpenAccount?: () => void;
   accountName?: string;
+  isAllPaidUnlocked?: boolean;
   onWipeAllData?: () => void;
 }
 
 type DrawerTab =
   | "chats"
+  | "pdfs"
   | "games"
   | "apps"
   | "websites"
   | "homework"
-  | "songs"
-  | "images"
-  | "videos";
+  | "songs";
 
 export function VaultDrawer({
   open,
@@ -114,26 +112,20 @@ export function VaultDrawer({
   onOpenWebsiteBuilder,
   onOpenGameStudio,
   onOpenHomework,
-  onOpenImageStudio,
-  onOpenVideoStudio,
   onOpenSongStudio,
   onOpenSocialAutoReply,
   onOpenPayments,
   onOpenAccount,
   accountName,
+  isAllPaidUnlocked = false,
   onWipeAllData,
 }: VaultDrawerProps) {
   const [tab, setTab] = useState<DrawerTab>("chats");
   const [previewUrlMap, setPreviewUrlMap] = useState<Record<string, string>>({});
-  const [lightboxItem, setLightboxItem] = useState<SavedMediaItem | null>(null);
   const [confirmWipe, setConfirmWipe] = useState(false);
 
-  const images = useMemo(
-    () => mediaItems.filter((m) => m.kind === "image"),
-    [mediaItems]
-  );
-  const videos = useMemo(
-    () => mediaItems.filter((m) => m.kind === "video"),
+  const pdfs = useMemo(
+    () => mediaItems.filter((m) => m.kind === "pdf"),
     [mediaItems]
   );
   const onlyApps = useMemo(
@@ -185,12 +177,7 @@ export function VaultDrawer({
     const url = previewUrlMap[item.id] || URL.createObjectURL(item.blob);
     const a = document.createElement("a");
     a.href = url;
-    const ext =
-      item.kind === "video"
-        ? (item.mimeType || "").includes("mp4")
-          ? "mp4"
-          : "webm"
-        : "png";
+    const ext = item.kind === "pdf" ? "pdf" : "bin";
     a.download = `${item.title || "stimai"}.${ext}`;
     document.body.appendChild(a);
     a.click();
@@ -208,12 +195,6 @@ export function VaultDrawer({
     a.click();
     a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
-  };
-
-  const formatSourceTag = (source: SavedMediaItem["source"]) => {
-    if (source === "edited") return strings.editedTag;
-    if (source === "created") return strings.createdTag;
-    return strings.uploadedTag;
   };
 
   return (
@@ -254,8 +235,19 @@ export function VaultDrawer({
           </span>
         </div>
 
-        {/* All STiM Ai Studios & Smart Services Grid */}
-        <div className="px-4 pt-2.5 pb-1.5 grid grid-cols-2 gap-1.5 max-h-[240px] overflow-y-auto">
+        {/* All STiM Ai Studios & Smart Services Grid (Paid 1-Month Bundle) */}
+        <div className="px-4 pt-2.5 pb-1.5 grid grid-cols-2 gap-1.5 max-h-[260px] overflow-y-auto">
+          {!isAllPaidUnlocked && (
+            <div className="col-span-2 px-3 py-2 rounded-xl bg-amber-500/10 border border-amber-400/35 flex items-center gap-2 text-[11px] font-bold text-amber-200">
+              <Lock className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+              <span className="leading-snug">
+                {isRtl
+                  ? "المجاني فقط: الدردشة العادية وإرسال الصور والدائرة الصوتية — باقي المميزات (مع PDF) مدفوعة لمدة شهر واحد (30 يوم)."
+                  : "Free: text chat, sending images & voice circle. All other features (incl. PDF) are locked — 1-month (30-day) plan."}
+              </span>
+            </div>
+          )}
+
           <button
             type="button"
             onClick={() => {
@@ -267,7 +259,7 @@ export function VaultDrawer({
             <div className="w-8 h-8 rounded-lg luxury-gold-btn text-white flex items-center justify-center shrink-0">
               <Video className="w-4 h-4" />
             </div>
-            <div className="min-w-0">
+            <div className="min-w-0 flex-1">
               <div className="text-[11px] font-bold text-[#A5B4FC] truncate">
                 {strings.companionTitle}
               </div>
@@ -275,6 +267,7 @@ export function VaultDrawer({
                 {isRtl ? "اتصال صوت وصورة" : "Voice & video friends"}
               </div>
             </div>
+            {!isAllPaidUnlocked && <Lock className="w-3.5 h-3.5 text-amber-300 shrink-0" />}
           </button>
 
           <button
@@ -288,7 +281,7 @@ export function VaultDrawer({
             <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-[#F1F5F9] via-[#6366F1] to-[#7C3AED] text-white flex items-center justify-center shrink-0">
               <Gamepad2 className="w-4 h-4" />
             </div>
-            <div className="min-w-0">
+            <div className="min-w-0 flex-1">
               <div className="text-[11px] font-bold text-[#F1F5F9] truncate">
                 {isRtl ? "ألعاب 5K" : "5K Games"}
               </div>
@@ -296,6 +289,7 @@ export function VaultDrawer({
                 {isRtl ? "مسدسات·كورة·مصارعة" : "Build playable games"}
               </div>
             </div>
+            {!isAllPaidUnlocked && <Lock className="w-3.5 h-3.5 text-amber-300 shrink-0" />}
           </button>
 
           <button
@@ -309,7 +303,7 @@ export function VaultDrawer({
             <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-sky-400 to-[#6366F1] text-white flex items-center justify-center shrink-0">
               <GraduationCap className="w-4 h-4" />
             </div>
-            <div className="min-w-0">
+            <div className="min-w-0 flex-1">
               <div className="text-[11px] font-bold text-[#A5B4FC] truncate">
                 {isRtl ? "الواجب والمذاكرة" : "Homework"}
               </div>
@@ -317,27 +311,7 @@ export function VaultDrawer({
                 {isRtl ? "حل امتحانات واختبارات" : "Exams & quizzes"}
               </div>
             </div>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => {
-              onClose();
-              onOpenVideoStudio();
-            }}
-            className="p-2.5 rounded-xl luxury-surface border border-rose-400/40 hover:border-rose-300 flex items-center gap-2 text-start transition-all"
-          >
-            <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-rose-500 to-[#6366F1] text-white flex items-center justify-center shrink-0">
-              <Film className="w-4 h-4" />
-            </div>
-            <div className="min-w-0">
-              <div className="text-[11px] font-bold text-[#A5B4FC] truncate">
-                {isRtl ? "فيديوهات AI" : "AI Videos"}
-              </div>
-              <div className="text-[9px] text-[#9CA3AF] truncate">
-                {isRtl ? "صناعة وتحريك فيديو" : "Motion video maker"}
-              </div>
-            </div>
+            {!isAllPaidUnlocked && <Lock className="w-3.5 h-3.5 text-amber-300 shrink-0" />}
           </button>
 
           <button
@@ -351,7 +325,7 @@ export function VaultDrawer({
             <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-violet-400 to-[#6366F1] text-white flex items-center justify-center shrink-0">
               <Music2 className="w-4 h-4" />
             </div>
-            <div className="min-w-0">
+            <div className="min-w-0 flex-1">
               <div className="text-[11px] font-bold text-[#A5B4FC] truncate">
                 {isRtl ? "صانع الأغاني" : "AI Songs"}
               </div>
@@ -359,27 +333,7 @@ export function VaultDrawer({
                 {isRtl ? "كلمات ولحن وWAV" : "Lyrics, beat & WAV"}
               </div>
             </div>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => {
-              onClose();
-              onOpenImageStudio();
-            }}
-            className="p-2.5 rounded-xl luxury-surface border border-indigo-400/45 hover:border-indigo-400 flex items-center gap-2 text-start transition-all"
-          >
-            <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-cyan-400 via-[#6366F1] to-purple-500 text-white flex items-center justify-center shrink-0">
-              <ImageIcon className="w-4 h-4" />
-            </div>
-            <div className="min-w-0">
-              <div className="text-[11px] font-bold text-[#F1F5F9] truncate">
-                {isRtl ? "صور AI" : "AI Images"}
-              </div>
-              <div className="text-[9px] text-[#9CA3AF] truncate">
-                {isRtl ? "تصميم وتعديل صور" : "Logos, art & edits"}
-              </div>
-            </div>
+            {!isAllPaidUnlocked && <Lock className="w-3.5 h-3.5 text-amber-300 shrink-0" />}
           </button>
 
           <button
@@ -393,7 +347,7 @@ export function VaultDrawer({
             <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-[#38BDF8] to-[#9333EA] text-white flex items-center justify-center shrink-0">
               <Layers className="w-4 h-4" />
             </div>
-            <div className="min-w-0">
+            <div className="min-w-0 flex-1">
               <div className="text-[11px] font-bold text-[#A5B4FC] truncate">
                 {strings.appBuilderTitle}
               </div>
@@ -401,6 +355,7 @@ export function VaultDrawer({
                 {isRtl ? "بناء تطبيقات كاملة" : "Build apps"}
               </div>
             </div>
+            {!isAllPaidUnlocked && <Lock className="w-3.5 h-3.5 text-amber-300 shrink-0" />}
           </button>
 
           <button
@@ -409,7 +364,7 @@ export function VaultDrawer({
               onClose();
               onOpenWebsiteBuilder();
             }}
-            className="col-span-2 p-2.5 rounded-xl luxury-surface border border-emerald-400/35 hover:border-emerald-300 flex items-center gap-2.5 text-start transition-all"
+            className="p-2.5 rounded-xl luxury-surface border border-emerald-400/35 hover:border-emerald-300 flex items-center gap-2 text-start transition-all"
           >
             <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-cyan-400 via-[#3B82F6] to-purple-600 text-white flex items-center justify-center shrink-0">
               <Globe className="w-4 h-4" />
@@ -422,6 +377,7 @@ export function VaultDrawer({
                 {strings.websiteBuilderMenuDesc}
               </div>
             </div>
+            {!isAllPaidUnlocked && <Lock className="w-3.5 h-3.5 text-amber-300 shrink-0" />}
           </button>
 
           <button
@@ -445,6 +401,7 @@ export function VaultDrawer({
                   : "WhatsApp · Facebook · Instagram · Twitter"}
               </div>
             </div>
+            {!isAllPaidUnlocked && <Lock className="w-3.5 h-3.5 text-amber-300 shrink-0" />}
           </button>
 
           <button
@@ -460,12 +417,12 @@ export function VaultDrawer({
             </div>
             <div className="min-w-0 flex-1">
               <div className="text-[11px] font-bold text-[#F1F5F9] truncate">
-                {isRtl ? "اتصالات كاش / الباقة الكاملة 40 ج.م" : "Etisalat Cash / Full Bundle 40 EGP"}
+                {isRtl ? "اتصالات كاش / الباقة الشهرية 40 ج.م (30 يوم)" : "Etisalat Cash / Monthly Bundle 40 EGP"}
               </div>
               <div className="text-[9px] text-emerald-200/85 truncate">
                 {isRtl
-                  ? "الشخصيات · التطبيقات · المواقع · الألعاب · الأغاني · الصور · خدمات العملاء وربط الحسابات"
-                  : "Characters · Apps · Sites · Games · Songs · Images · Support & Account Linking"}
+                  ? "ملفات PDF · الشخصيات · التطبيقات · المواقع · الألعاب · الواجب · الأغاني · خدمة العملاء"
+                  : "PDFs · Characters · Apps · Sites · Games · Study · Songs · Auto-Reply"}
               </div>
             </div>
           </button>
@@ -477,17 +434,17 @@ export function VaultDrawer({
                 onClose();
                 onOpenAccount();
               }}
-              className="col-span-2 p-2.5 rounded-xl luxury-surface border border-indigo-400/45 hover:border-cyan-400 flex items-center gap-2.5 text-start transition-all"
+              className="col-span-2 p-2.5 rounded-xl luxury-surface border border-indigo-400/45 hover:border-cyan-400 flex items-center gap-2 text-start transition-all"
             >
               <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-indigo-500 to-purple-600 text-white flex items-center justify-center shrink-0">
                 <User className="w-4 h-4" />
               </div>
-              <div className="min-w-0 flex-1">
+              <div className="min-w-0">
                 <div className="text-[11px] font-bold text-white truncate">
                   {isRtl ? "حسابي الشخصي" : "My Account"}
                 </div>
                 <div className="text-[9px] text-[#94A3B8] truncate">
-                  {accountName || (isRtl ? "دخول / استرجاع برقم الموبايل" : "Sign in / Recover by phone")}
+                  {accountName || (isRtl ? "دخول / استرجاع" : "Sign in / Recover")}
                 </div>
               </div>
             </button>
@@ -500,13 +457,12 @@ export function VaultDrawer({
             {(
               [
                 { id: "chats", icon: MessageSquare, label: strings.tabChats, count: chats.length },
+                { id: "pdfs", icon: FileText, label: isRtl ? "ملفات PDF" : "PDFs", count: pdfs.length },
                 { id: "games", icon: Gamepad2, label: isRtl ? "الألعاب" : "Games", count: onlyGames.length },
                 { id: "homework", icon: GraduationCap, label: isRtl ? "الواجب" : "Study", count: homeworkItems.length },
                 { id: "songs", icon: Music2, label: isRtl ? "الأغاني" : "Songs", count: songItems.length },
                 { id: "apps", icon: Layers, label: strings.tabApps, count: onlyApps.length },
                 { id: "websites", icon: Globe, label: strings.tabWebsites, count: onlyWebsites.length },
-                { id: "images", icon: ImageIcon, label: strings.tabImages, count: images.length },
-                { id: "videos", icon: Film, label: strings.tabVideos, count: videos.length },
               ] as const
             ).map((item) => {
               const Icon = item.icon;
@@ -615,14 +571,14 @@ export function VaultDrawer({
             </>
           )}
 
-          {tab === "images" && (
+          {tab === "pdfs" && (
             <>
-              {images.length > 0 && (
+              {pdfs.length > 0 && (
                 <div className="flex items-center justify-between text-xs text-[#9CA3AF] pb-1">
-                  <span className="tabular-nums">{images.length}</span>
+                  <span className="tabular-nums">{pdfs.length}</span>
                   <button
                     type="button"
-                    onClick={() => onClearMediaKind("image")}
+                    onClick={() => onClearMediaKind("pdf")}
                     className="min-h-[36px] px-2.5 rounded-lg text-red-400 hover:bg-red-500/10 transition-colors"
                   >
                     {strings.clearAll}
@@ -630,127 +586,49 @@ export function VaultDrawer({
                 </div>
               )}
 
-              {images.length === 0 ? (
+              {pdfs.length === 0 ? (
                 <p className="text-sm text-[#9CA3AF] text-center py-12 px-4">
-                  {strings.emptyImages}
+                  {isRtl
+                    ? "لا توجد ملفات PDF مرسلة بعد — اضغط زر PDF بجانب المحادثة لإرسال وتحليل أي ملف."
+                    : "No saved PDF files yet. Tap the PDF button in chat to upload and analyze one."}
                 </p>
               ) : (
-                <div className="grid grid-cols-2 gap-3">
-                  {images.map((item) => (
+                <div className="space-y-2.5">
+                  {pdfs.map((item) => (
                     <div
                       key={item.id}
-                      className="rounded-xl overflow-hidden bg-[#11172E] border border-[#CBD5E1]/12 flex flex-col"
+                      className="rounded-xl p-3 bg-[#11172E] border border-cyan-400/25 flex items-center justify-between gap-2.5"
                     >
-                      <button
-                        type="button"
-                        onClick={() => setLightboxItem(item)}
-                        className="relative aspect-square w-full bg-black overflow-hidden"
-                      >
-                        {previewUrlMap[item.id] && (
-                          <img
-                            src={previewUrlMap[item.id]}
-                            alt={item.title}
-                            referrerPolicy="no-referrer"
-                            className="w-full h-full object-cover hover:scale-105 transition-transform duration-200"
-                          />
-                        )}
-                      </button>
-                      <div className="p-2.5 flex items-center justify-between gap-1">
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <div className="w-9 h-9 rounded-lg bg-cyan-500/15 border border-cyan-400/35 text-cyan-300 flex items-center justify-center shrink-0">
+                          <FileText className="w-4 h-4" />
+                        </div>
                         <div className="min-w-0">
-                          <div className="text-xs font-medium text-[#E5E7EB] truncate">
+                          <div className="text-xs font-bold text-[#E5E7EB] truncate">
                             {item.title}
                           </div>
-                          <div className="text-[11px] text-[#9CA3AF] mt-0.5">
-                            {formatSourceTag(item.source)}
+                          <div className="text-[11px] text-[#9CA3AF] mt-0.5 tabular-nums">
+                            PDF · {new Date(item.createdAt).toLocaleDateString()}
                           </div>
-                        </div>
-                        <div className="flex items-center shrink-0">
-                          <button
-                            type="button"
-                            onClick={() => handleDownload(item)}
-                            className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg text-[#CBD5E1] hover:text-[#38BDF8] hover:bg-white/5"
-                            aria-label={strings.download}
-                          >
-                            <Download className="w-3.5 h-3.5" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => onDeleteMedia(item.id)}
-                            className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg text-[#9CA3AF] hover:text-red-400 hover:bg-red-500/10"
-                            aria-label={strings.deleteItem}
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
                         </div>
                       </div>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </>
-          )}
-
-          {tab === "videos" && (
-            <>
-              {videos.length > 0 && (
-                <div className="flex items-center justify-between text-xs text-[#9CA3AF] pb-1">
-                  <span className="tabular-nums">{videos.length}</span>
-                  <button
-                    type="button"
-                    onClick={() => onClearMediaKind("video")}
-                    className="min-h-[36px] px-2.5 rounded-lg text-red-400 hover:bg-red-500/10 transition-colors"
-                  >
-                    {strings.clearAll}
-                  </button>
-                </div>
-              )}
-
-              {videos.length === 0 ? (
-                <p className="text-sm text-[#9CA3AF] text-center py-12 px-4">
-                  {strings.emptyVideos}
-                </p>
-              ) : (
-                <div className="space-y-3">
-                  {videos.map((item) => (
-                    <div
-                      key={item.id}
-                      className="rounded-xl overflow-hidden bg-[#11172E] border border-[#CBD5E1]/12"
-                    >
-                      {previewUrlMap[item.id] && (
-                        <video
-                          src={previewUrlMap[item.id]}
-                          controls
-                          playsInline
-                          className="w-full aspect-video bg-black"
-                        />
-                      )}
-                      <div className="p-3 flex items-center justify-between gap-2">
-                        <div className="min-w-0">
-                          <div className="text-xs font-semibold text-[#E5E7EB] truncate">
-                            {item.title}
-                          </div>
-                          <div className="text-[11px] text-[#9CA3AF] mt-0.5">
-                            {formatSourceTag(item.source)}
-                          </div>
-                        </div>
-                        <div className="flex items-center gap-1 shrink-0">
-                          <button
-                            type="button"
-                            onClick={() => handleDownload(item)}
-                            className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-lg text-[#CBD5E1] hover:text-[#38BDF8] hover:bg-white/5"
-                            aria-label={strings.download}
-                          >
-                            <Download className="w-4 h-4" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => onDeleteMedia(item.id)}
-                            className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-lg text-[#9CA3AF] hover:text-red-400 hover:bg-red-500/10"
-                            aria-label={strings.deleteItem}
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
-                        </div>
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => handleDownload(item)}
+                          className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg text-[#CBD5E1] hover:text-[#38BDF8] hover:bg-white/5"
+                          aria-label={strings.download}
+                        >
+                          <Download className="w-4 h-4" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onDeleteMedia(item.id)}
+                          className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg text-[#9CA3AF] hover:text-red-400 hover:bg-red-500/10"
+                          aria-label={strings.deleteItem}
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
                       </div>
                     </div>
                   ))}
@@ -1198,26 +1076,6 @@ export function VaultDrawer({
         className="flex-1 h-full cursor-default"
         aria-label={strings.close}
       />
-
-      {/* Image Lightbox */}
-      {lightboxItem && previewUrlMap[lightboxItem.id] && (
-        <div className="fixed inset-0 z-50 bg-black/90 flex flex-col items-center justify-center p-4">
-          <button
-            type="button"
-            onClick={() => setLightboxItem(null)}
-            className="self-end mb-3 min-h-[44px] min-w-[44px] flex items-center justify-center rounded-full bg-white/10 text-white hover:text-[#38BDF8]"
-            aria-label={strings.close}
-          >
-            <X className="w-5 h-5" />
-          </button>
-          <img
-            src={previewUrlMap[lightboxItem.id]}
-            alt={lightboxItem.title}
-            referrerPolicy="no-referrer"
-            className="max-h-[80vh] max-w-full rounded-xl border border-[#6366F1]/30 object-contain"
-          />
-        </div>
-      )}
 
     </div>
   );

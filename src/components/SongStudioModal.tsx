@@ -4,9 +4,12 @@ import {
   Loader2,
   Mic,
   Music2,
+  Pause,
+  Play,
   Sparkles,
   X,
 } from "lucide-react";
+import { authFetch } from "../lib/authClient";
 import type { UiStrings } from "../lib/i18n";
 import { saveSongItem } from "../lib/vaultDb";
 import type {
@@ -271,6 +274,50 @@ function audioBufferToWavBlob(buffer: AudioBuffer): Blob {
   return new Blob([ab], { type: "audio/wav" });
 }
 
+async function decodeAudioDataSafe(
+  audioData: ArrayBuffer,
+  sampleRate: number
+): Promise<AudioBuffer | null> {
+  try {
+    const OfflineCtx =
+      window.OfflineAudioContext ||
+      (
+        window as unknown as {
+          webkitOfflineAudioContext: typeof OfflineAudioContext;
+        }
+      ).webkitOfflineAudioContext;
+    const decoderCtx = new OfflineCtx(1, 1024, sampleRate);
+    return await new Promise<AudioBuffer>((resolve, reject) => {
+      const p = decoderCtx.decodeAudioData(
+        audioData.slice(0),
+        (buf) => resolve(buf),
+        (err) => reject(err)
+      );
+      if (p && typeof p.then === "function") {
+        p.then(resolve).catch(reject);
+      }
+    });
+  } catch {
+    try {
+      const AudioCtx =
+        window.AudioContext ||
+        (
+          window as unknown as {
+            webkitAudioContext: typeof AudioContext;
+          }
+        ).webkitAudioContext;
+      const ctx = new AudioCtx();
+      try {
+        return await ctx.decodeAudioData(audioData.slice(0));
+      } finally {
+        ctx.close().catch(() => {});
+      }
+    } catch {
+      return null;
+    }
+  }
+}
+
 async function renderSongToWavBlob(
   arr: SongArrangement,
   vocalBase64?: string,
@@ -278,7 +325,8 @@ async function renderSongToWavBlob(
 ): Promise<Blob> {
   const bpm = Math.max(70, Math.min(180, arr.bpm || 110));
   const barDur = (60 / bpm) * 4;
-  const sampleRate = 44100;
+  // 24 kHz matches Gemini TTS native output sample rate — faster & half the RAM on mobile!
+  const sampleRate = 24000;
   const OfflineCtx =
     window.OfflineAudioContext ||
     (
@@ -290,23 +338,19 @@ async function renderSongToWavBlob(
   // Decode vocal track first so we know exact song duration
   let vocalBuffer: AudioBuffer | null = null;
   if (includeVocals && vocalBase64) {
-    try {
-      const decoderCtx = new OfflineCtx(1, 1024, sampleRate);
-      vocalBuffer = await decoderCtx.decodeAudioData(
-        base64ToArrayBuffer(vocalBase64).slice(0)
-      );
-    } catch {
-      vocalBuffer = null;
-    }
+    vocalBuffer = await decodeAudioDataSafe(
+      base64ToArrayBuffer(vocalBase64),
+      sampleRate
+    );
   }
 
-  const introDelay = vocalBuffer ? barDur : 0; // 1-bar instrumental intro before vocals enter
-  const outroDur = vocalBuffer ? barDur * 1.15 : 0.4;
-  const minTotalDur = barDur * 10;
+  const introDelay = vocalBuffer ? Math.min(barDur, 2.2) : 0;
+  const outroDur = vocalBuffer ? Math.min(barDur, 2.0) : 0.4;
+  const minTotalDur = barDur * 8;
   const rawTotalDur = vocalBuffer
     ? Math.max(minTotalDur, introDelay + vocalBuffer.duration + outroDur)
-    : barDur * 12;
-  const totalBars = Math.max(8, Math.ceil(rawTotalDur / barDur));
+    : barDur * 10;
+  const totalBars = Math.max(6, Math.ceil(rawTotalDur / barDur));
   const finalDuration = totalBars * barDur;
 
   const offline = new OfflineCtx(
@@ -409,6 +453,7 @@ export function SongStudioModal({
   const [isPlaying, setIsPlaying] = useState(false);
   const [activeBar, setActiveBar] = useState(0);
   const [errorMsg, setErrorMsg] = useState("");
+  const [noticeMsg, setNoticeMsg] = useState("");
 
   const audioElRef = useRef<HTMLAudioElement | null>(null);
   const wavUrlRef = useRef<string | null>(null);
@@ -484,39 +529,57 @@ export function SongStudioModal({
     sMood: string,
     sGender: "male" | "female"
   ): Promise<{ audioBase64: string; mimeType: string } | null> => {
-    const res = await fetch("/api/song-vocals", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        lyrics,
-        style: sStyle,
-        mood: sMood,
-        voiceGender: sGender,
-        language,
-      }),
-    });
-    const data = await res.json().catch(() => null);
-    if (!res.ok || !data?.audioBase64) return null;
-    return {
-      audioBase64: data.audioBase64,
-      mimeType: data.mimeType || "audio/wav",
-    };
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), 32000);
+    try {
+      const res = await authFetch("/api/song-vocals", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        signal: controller.signal,
+        body: JSON.stringify({
+          lyrics,
+          style: sStyle,
+          mood: sMood,
+          voiceGender: sGender,
+          language,
+        }),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data?.audioBase64) return null;
+      return {
+        audioBase64: data.audioBase64,
+        mimeType: data.mimeType || "audio/wav",
+      };
+    } catch {
+      return null;
+    } finally {
+      window.clearTimeout(timer);
+    }
   };
 
   const handleCompose = async () => {
     if (!prompt.trim() || isComposing) return;
     setIsComposing(true);
     setErrorMsg("");
+    setNoticeMsg("");
     setIsPlaying(false);
     setStageLabel(isRtl ? "جاري تأليف الكلمات واللحن..." : "Composing lyrics & melody...");
 
     try {
-      const res = await fetch("/api/compose-song", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ prompt: prompt.trim(), style, mood, language }),
-      });
-      const data = await res.json();
+      const composeCtrl = new AbortController();
+      const composeTimer = window.setTimeout(() => composeCtrl.abort(), 45000);
+      let res: Response;
+      try {
+        res = await authFetch("/api/compose-song", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          signal: composeCtrl.signal,
+          body: JSON.stringify({ prompt: prompt.trim(), style, mood, language }),
+        });
+      } finally {
+        window.clearTimeout(composeTimer);
+      }
+      const data = await res.json().catch(() => null);
       if (!res.ok || !data?.title) {
         throw new Error(
           data?.error ||
@@ -559,7 +622,7 @@ export function SongStudioModal({
             : [1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0],
       };
 
-      // Step 2: Generate REAL singing/performed vocal audio from the lyrics!
+      // Step 2: Generate REAL singing/performed vocal audio from the lyrics (non-fatal if slow!)
       setStageLabel(
         isRtl
           ? "جاري تسجيل صوت الغناء على الكلمات..."
@@ -571,6 +634,14 @@ export function SongStudioModal({
         arr.mood,
         voiceGender
       );
+
+      if (!vocal) {
+        setNoticeMsg(
+          isRtl
+            ? "تم تجهيز اللحن والموسيقى والكلمات فوراً! تقدر تضغط «أضف الغناء للكلمات» بعد ثواني لإضافة الصوت."
+            : "Beat & lyrics are ready! Tap 'Add Vocals' anytime to record the AI voice."
+        );
+      }
 
       const saved: SavedSongItem = {
         id: createSongId(),
@@ -585,7 +656,11 @@ export function SongStudioModal({
         vocalMimeType: vocal?.mimeType,
         voiceGender,
       };
-      await saveSongItem(saved);
+      try {
+        await saveSongItem(saved);
+      } catch {
+        // Never block playback if mobile IndexedDB is restricted
+      }
       onSongSaved(saved);
       setCurrentSong(saved);
       setIncludeVocals(Boolean(vocal?.audioBase64));
@@ -637,10 +712,15 @@ export function SongStudioModal({
         vocalMimeType: vocal.mimeType,
         voiceGender,
       };
-      await saveSongItem(updated);
+      try {
+        await saveSongItem(updated);
+      } catch {
+        // Never block playback if mobile IndexedDB is restricted
+      }
       onSongSaved(updated);
       setCurrentSong(updated);
       setIncludeVocals(true);
+      setNoticeMsg("");
       await buildAndSetMix(updated, true, true);
     } catch (err: unknown) {
       setErrorMsg(err instanceof Error ? err.message : "Error");
@@ -808,6 +888,12 @@ export function SongStudioModal({
             </div>
           </div>
 
+          {noticeMsg && (
+            <div className="p-3.5 rounded-xl bg-cyan-500/12 border border-cyan-400/35 text-xs text-cyan-100">
+              {noticeMsg}
+            </div>
+          )}
+
           {errorMsg && (
             <div className="p-3.5 rounded-xl bg-red-500/12 border border-red-400/35 text-xs text-red-200">
               {errorMsg}
@@ -902,26 +988,49 @@ export function SongStudioModal({
                 </div>
               ) : (
                 wavUrl && (
-                  <audio
-                    ref={audioElRef}
-                    src={wavUrl}
-                    controls
-                    playsInline
-                    loop
-                    onPlay={() => setIsPlaying(true)}
-                    onPause={() => setIsPlaying(false)}
-                    onEnded={() => setIsPlaying(false)}
-                    onTimeUpdate={(e) => {
-                      const t = (e.target as HTMLAudioElement).currentTime;
-                      const barDur =
-                        (60 / Math.max(70, currentSong.bpm || 110)) * 4;
-                      setActiveBar(
-                        Math.floor(t / barDur) %
-                          Math.max(1, currentSong.arrangement.chords?.length || 4)
-                      );
-                    }}
-                    className="w-full h-11 rounded-xl"
-                  />
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const el = audioElRef.current;
+                        if (!el) return;
+                        if (el.paused) {
+                          el.play().catch(() => {});
+                        } else {
+                          el.pause();
+                        }
+                      }}
+                      className="min-h-[44px] min-w-[44px] rounded-xl luxury-gold-btn text-white flex items-center justify-center shrink-0"
+                      aria-label={isPlaying ? "Pause" : "Play"}
+                    >
+                      {isPlaying ? (
+                        <Pause className="w-5 h-5" />
+                      ) : (
+                        <Play className="w-5 h-5" />
+                      )}
+                    </button>
+                    <audio
+                      ref={audioElRef}
+                      src={wavUrl}
+                      controls
+                      playsInline
+                      preload="auto"
+                      loop
+                      onPlay={() => setIsPlaying(true)}
+                      onPause={() => setIsPlaying(false)}
+                      onEnded={() => setIsPlaying(false)}
+                      onTimeUpdate={(e) => {
+                        const t = (e.target as HTMLAudioElement).currentTime;
+                        const barDur =
+                          (60 / Math.max(70, currentSong.bpm || 110)) * 4;
+                        setActiveBar(
+                          Math.floor(t / barDur) %
+                            Math.max(1, currentSong.arrangement.chords?.length || 4)
+                        );
+                      }}
+                      className="w-full h-11 rounded-xl"
+                    />
+                  </div>
                 )
               )}
 
@@ -933,7 +1042,7 @@ export function SongStudioModal({
                       key={idx}
                       className={`h-2 rounded-full transition-all ${
                         isPlaying && activeBar === idx
-                          ? "bg-gradient-to-r from-[#A5B4FC] to-[#6366F1] shadow-[0_0_12px_rgba(99, 102, 241,0.65)]"
+                          ? "bg-gradient-to-r from-[#A5B4FC] to-[#6366F1] shadow-[0_0_12px_rgba(99,102,241,0.65)]"
                           : "bg-white/10"
                       }`}
                     />

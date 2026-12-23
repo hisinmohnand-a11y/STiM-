@@ -2,8 +2,10 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Check,
   Download,
+  FileText,
   Globe,
   ImagePlus,
+  Lock,
   Menu,
   Mic,
   Play,
@@ -19,13 +21,11 @@ import { AppShareModal } from "./components/AppShareModal";
 import { AvatarCompanionModal } from "./components/AvatarCompanionModal";
 import { GameStudioModal } from "./components/GameStudioModal";
 import { HomeworkModal } from "./components/HomeworkModal";
-import { ImageStudioModal } from "./components/ImageStudioModal";
 import { LiveStiMAiModal } from "./components/LiveStiMAiModal";
 import { OfflineIndicator } from "./components/PWAInstallButton";
 import { SongStudioModal } from "./components/SongStudioModal";
 import { SocialAutoReplyModal } from "./components/SocialAutoReplyModal";
 import { VaultDrawer } from "./components/VaultDrawer";
-import { VideoStudioModal } from "./components/VideoStudioModal";
 import { VodafoneCashModal } from "./components/VodafoneCashModal";
 import { WebsiteBuilderModal } from "./components/WebsiteBuilderModal";
 import { LAUNCH_LOGO_SRC, LaunchSplashScreen } from "./components/LaunchSplashScreen";
@@ -39,11 +39,6 @@ import {
 } from "./components/WelcomeGateModal";
 import { authFetch, type UserAccount } from "./lib/authClient";
 import { LANGUAGE_OPTIONS, getUiStrings } from "./lib/i18n";
-import {
-  renderEditedImage,
-  renderSvgToPng,
-  renderVideoFromPlan,
-} from "./lib/mediaStudio";
 import {
   clearAllChats,
   clearAllHomework,
@@ -68,7 +63,6 @@ import type {
   ChatMessage,
   ChatSession,
   LanguageCode,
-  MediaPlanResponse,
   SavedAppItem,
   SavedHomeworkItem,
   SavedMediaItem,
@@ -92,32 +86,13 @@ function fileToBase64(file: Blob): Promise<string> {
   });
 }
 
-function detectMediaIntent(
-  prompt: string,
-  hasAttachment: boolean,
-  attachmentKind: "image" | "video" | undefined
-): "chat" | "edit_image" | "create_image" | "make_video" {
+function detectMediaIntent(prompt: string): "chat" | "make_song" {
   const lower = prompt.toLowerCase();
-  const wantsVideo =
-    /(اعمل|اصنع|سوي|حول|أنشئ|انشئ|تعديل|عدل).*فيديو|فيديو\s*(جديد|قصير|عن|من)|make.*video|create.*video|animate|edit.*video|video\s+about/i.test(
+  const wantsSong =
+    /(اعمل|اعملي|اعملنا|اصنع|صمم|سوي|سويلي|ألف|الف|اكتب|أنشئ|انشئ|غني|عايز|عاوز|ممكن|بدي|ابي|ابغى|اريد|أريد).{0,25}(أغنية|اغنية|أغنيه|اغنيه|أغاني|اغاني|الاغاني|الأغاني|الاغني|أغني|اغني|مهرجان|تراك|راب|لحن|نشيد)|^(أغنية|اغنية|أغنيه|اغنيه|أغاني|اغاني)\b|make\s*(me\s*)?(a\s*)?song|create\s*(a\s*)?song|compose\s*(a\s*)?song|write\s*(me\s*)?(a\s*)?song/i.test(
       lower
     );
-  if (wantsVideo) return "make_video";
-
-  const wantsImageEdit =
-    /(عدل|تعديل|غير|فلتر|حط|أضف|اضف|جمّل|جمل|قص|لون|زود).*صور|edit.*image|edit.*photo|filter|retouch/i.test(
-      lower
-    );
-  if (hasAttachment && attachmentKind === "image" && wantsImageEdit) {
-    return "edit_image";
-  }
-
-  const wantsNewImage =
-    /(ارسم|صمم|اعمل|اصنع|انشئ|أنشئ).*صور|شعار|لوجو|design.*logo|draw.*image|create.*image|generate.*image/i.test(
-      lower
-    );
-  if (!hasAttachment && wantsNewImage) return "create_image";
-
+  if (wantsSong) return "make_song";
   return "chat";
 }
 
@@ -223,8 +198,6 @@ export default function App() {
   const [launchGameItem, setLaunchGameItem] = useState<SavedAppItem | null>(null);
   const [homeworkOpen, setHomeworkOpen] = useState(false);
   const [launchHomeworkItem, setLaunchHomeworkItem] = useState<SavedHomeworkItem | null>(null);
-  const [imageStudioOpen, setImageStudioOpen] = useState(false);
-  const [videoStudioOpen, setVideoStudioOpen] = useState(false);
   const [songStudioOpen, setSongStudioOpen] = useState(false);
   const [launchSongItem, setLaunchSongItem] = useState<SavedSongItem | null>(null);
   const [socialAutoReplyOpen, setSocialAutoReplyOpen] = useState(false);
@@ -239,6 +212,36 @@ export default function App() {
   );
   const [splashVisible, setSplashVisible] = useState(true);
   const [activePaidServices, setActivePaidServices] = useState<Record<string, number>>({});
+  const [expiryTick, setExpiryTick] = useState(() => Date.now());
+
+  const isAllPaidUnlocked = useMemo(() => {
+    if (account?.isOwnerVip) return true;
+    const now = expiryTick;
+    return [
+      "characters",
+      "app_builder",
+      "website_builder",
+      "game_builder",
+      "social_auto_reply",
+      "songs",
+      "pdf_chat",
+    ].some((k) => {
+      const until = activePaidServices[k];
+      return typeof until === "number" && until > now;
+    });
+  }, [account?.isOwnerVip, activePaidServices, expiryTick]);
+
+  const requirePaidOrOpenModal = useCallback((): boolean => {
+    if (isAllPaidUnlocked) return true;
+    setPaymentsOpen(true);
+    return false;
+  }, [isAllPaidUnlocked]);
+
+  // Periodically re-evaluate expiry so expired 30-day plans automatically re-lock
+  useEffect(() => {
+    const id = window.setInterval(() => setExpiryTick(Date.now()), 30000);
+    return () => window.clearInterval(id);
+  }, []);
 
   // Silently restore persisted account session & profile from server during splash
   useEffect(() => {
@@ -255,6 +258,7 @@ export default function App() {
           setUserProfile({ name: acc.name, phone: acc.phone, registeredAt: acc.createdAt });
           if (meData.activeServices && typeof meData.activeServices === "object") {
             setActivePaidServices(meData.activeServices as Record<string, number>);
+            setExpiryTick(Date.now());
           }
         } else if (prof) {
           setUserProfile(prof);
@@ -268,29 +272,40 @@ export default function App() {
     };
   }, []);
 
-  // Always verify active paid / owner VIP entitlements directly from the server
+  // Verify active paid / owner VIP entitlements from server + poll so WhatsApp approval unlocks automatically
   useEffect(() => {
     const ownerToken = getExistingOwnerToken();
     if (!ownerToken && !account) return;
     let active = true;
-    const url = ownerToken
-      ? `/api/payments/status?ownerToken=${encodeURIComponent(ownerToken)}`
-      : "/api/payments/status";
-    authFetch(url)
-      .then((r) => (r.ok ? r.json() : null))
-      .then((data) => {
-        if (!active || !data?.activeServices || typeof data.activeServices !== "object") return;
-        setActivePaidServices(data.activeServices as Record<string, number>);
-      })
-      .catch(() => {
-        // Ignore transient fetch error; locked state stays fail-closed
-      });
+    const fetchStatus = () => {
+      const tok = getExistingOwnerToken();
+      const url = tok
+        ? `/api/payments/status?ownerToken=${encodeURIComponent(tok)}`
+        : "/api/payments/status";
+      authFetch(url)
+        .then((r) => (r.ok ? r.json() : null))
+        .then((data) => {
+          if (!active || !data?.activeServices || typeof data.activeServices !== "object") return;
+          setActivePaidServices(data.activeServices as Record<string, number>);
+          setExpiryTick(Date.now());
+        })
+        .catch(() => {
+          // Keep fail-closed state on transient fetch errors
+        });
+    };
+    fetchStatus();
+    const pollId = !isAllPaidUnlocked ? window.setInterval(fetchStatus, 12000) : 0;
+    const onFocus = () => fetchStatus();
+    window.addEventListener("focus", onFocus);
     return () => {
       active = false;
+      if (pollId) window.clearInterval(pollId);
+      window.removeEventListener("focus", onFocus);
     };
-  }, [userProfile, account, companionOpen, paymentsOpen]);
+  }, [userProfile, account, companionOpen, paymentsOpen, isAllPaidUnlocked]);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const pdfInputRef = useRef<HTMLInputElement | null>(null);
   const scrollEndRef = useRef<HTMLDivElement | null>(null);
   const langMenuRef = useRef<HTMLDivElement | null>(null);
 
@@ -518,7 +533,7 @@ export default function App() {
     setMediaItems((prev) => prev.filter((m) => m.id !== id));
   };
 
-  const handleClearMediaKind = async (kind: "image" | "video") => {
+  const handleClearMediaKind = async (kind: "image" | "video" | "pdf") => {
     await clearMediaByKind(kind);
     setMediaItems((prev) => prev.filter((m) => m.kind !== kind));
   };
@@ -672,10 +687,6 @@ export default function App() {
     setSongItems([]);
   };
 
-  const handleVideoSavedFromStudio = (item: SavedMediaItem) => {
-    setMediaItems((prev) => [item, ...prev.filter((m) => m.id !== item.id)]);
-  };
-
   const handleClearWebsites = async () => {
     const siteItems = savedApps.filter((a) => a.kind === "website");
     if (siteItems.length === 0) return;
@@ -705,6 +716,7 @@ export default function App() {
       clearAllSongs().catch(() => {}),
       clearMediaByKind("image").catch(() => {}),
       clearMediaByKind("video").catch(() => {}),
+      clearMediaByKind("pdf").catch(() => {}),
       ...allItems.map((item) => deleteAppById(item.id).catch(() => {})),
       ...allItems.map((item) => deletePublishedCopyOnServer(item)),
     ]);
@@ -734,33 +746,115 @@ export default function App() {
     e.target.value = "";
     if (!file) return;
 
-    const kind: "image" | "video" = file.type.startsWith("video/")
-      ? "video"
-      : "image";
-    const base64 = await fileToBase64(file);
-    const previewUrl = URL.createObjectURL(file);
-    const mediaId = createId(kind);
+    const isPdf =
+      file.type === "application/pdf" || file.name.toLowerCase().endsWith(".pdf");
+    const isImage = file.type.startsWith("image/");
+
+    if (isPdf) {
+      if (!requirePaidOrOpenModal()) return;
+      if (file.size > 20 * 1024 * 1024) {
+        setStatusNote(
+          language.startsWith("ar")
+            ? "حجم ملف PDF كبير جداً (الحد الأقصى 20 ميجابايت)."
+            : "PDF file is too large (max 20 MB)."
+        );
+        return;
+      }
+      const base64 = await fileToBase64(file);
+      const previewUrl = URL.createObjectURL(file);
+      const mediaId = createId("pdf");
+      const saved: SavedMediaItem = {
+        id: mediaId,
+        kind: "pdf",
+        title: file.name.replace(/\.pdf$/i, "") || "PDF Document",
+        source: "uploaded",
+        mimeType: "application/pdf",
+        blob: file,
+        createdAt: Date.now(),
+      };
+      await saveMediaItem(saved).catch(() => {});
+      setMediaItems((prev) => [saved, ...prev]);
+      setAttached({
+        id: mediaId,
+        kind: "pdf",
+        mimeType: "application/pdf",
+        base64,
+        previewUrl,
+        fileName: saved.title,
+        fileSize: file.size,
+        blob: file,
+      });
+      return;
+    }
+
+    if (!isImage) {
+      setStatusNote(
+        language.startsWith("ar")
+          ? "تم إزالة الفيديوهات — يمكنك إرسال صور (مجاناً) أو ملفات PDF (للمشتركين)."
+          : "Videos were removed — upload an image (free) or a PDF (subscribers)."
+      );
+      return;
+    }
+
+    // Regular image sending in chat is FREE (compress oversized mobile photos so sending stays fast)
+    let uploadBlob: Blob = file;
+    let uploadMime = file.type || "image/jpeg";
+    if (file.size > 2.5 * 1024 * 1024 && /^image\/(jpeg|jpg|png|webp)$/i.test(uploadMime)) {
+      try {
+        const tmpUrl = URL.createObjectURL(file);
+        const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+          const el = new Image();
+          el.onload = () => resolve(el);
+          el.onerror = reject;
+          el.src = tmpUrl;
+        });
+        URL.revokeObjectURL(tmpUrl);
+        const maxSide = 1600;
+        const scale = Math.min(1, maxSide / Math.max(img.naturalWidth || 1, img.naturalHeight || 1));
+        const canvas = document.createElement("canvas");
+        canvas.width = Math.max(1, Math.round((img.naturalWidth || 1) * scale));
+        canvas.height = Math.max(1, Math.round((img.naturalHeight || 1) * scale));
+        const ctx = canvas.getContext("2d");
+        if (ctx) {
+          ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+          const jpegBlob = await new Promise<Blob | null>((resolve) =>
+            canvas.toBlob(resolve, "image/jpeg", 0.85)
+          );
+          if (jpegBlob && jpegBlob.size < file.size) {
+            uploadBlob = jpegBlob;
+            uploadMime = "image/jpeg";
+          }
+        }
+      } catch {
+        // Fallback to original file if browser canvas cannot decode
+      }
+    }
+
+    const base64 = await fileToBase64(uploadBlob);
+    const previewUrl = URL.createObjectURL(uploadBlob);
+    const mediaId = createId("image");
 
     const saved: SavedMediaItem = {
       id: mediaId,
-      kind,
-      title: file.name.replace(/\.[^/.]+$/, "") || "STiMAi Media",
+      kind: "image",
+      title: file.name.replace(/\.[^/.]+$/, "") || "STiMAi Image",
       source: "uploaded",
-      mimeType: file.type || (kind === "video" ? "video/mp4" : "image/jpeg"),
-      blob: file,
+      mimeType: uploadMime,
+      blob: uploadBlob,
       createdAt: Date.now(),
     };
-    await saveMediaItem(saved);
+    await saveMediaItem(saved).catch(() => {});
     setMediaItems((prev) => [saved, ...prev]);
 
     setAttached({
       id: mediaId,
-      kind,
+      kind: "image",
       mimeType: saved.mimeType,
       base64,
       previewUrl,
       fileName: saved.title,
-      blob: file,
+      fileSize: uploadBlob.size,
+      blob: uploadBlob,
     });
   };
 
@@ -771,12 +865,25 @@ export default function App() {
     setAttached(null);
   };
 
-  const handleDownloadRef = (mediaId: string, title: string, kind: "image" | "video") => {
+  const handleDownloadRef = (
+    mediaId: string,
+    title: string,
+    kind: "image" | "video" | "pdf"
+  ) => {
     const url = mediaUrlMap[mediaId];
     if (!url) return;
+    const item = mediaItems.find((m) => m.id === mediaId);
+    const ext =
+      kind === "pdf"
+        ? "pdf"
+        : kind === "video"
+        ? (item?.mimeType || "").includes("mp4")
+          ? "mp4"
+          : "webm"
+        : "png";
     const a = document.createElement("a");
     a.href = url;
-    a.download = `${title || "stimai"}.${kind === "video" ? "webm" : "png"}`;
+    a.download = `${title || "stimai"}.${ext}`;
     document.body.appendChild(a);
     a.click();
     a.remove();
@@ -790,9 +897,9 @@ export default function App() {
     const currentAttachment = attached;
     const promptText =
       text ||
-      (currentAttachment?.kind === "video"
-        ? "حلل هذا الفيديو واشرحه"
-        : "حلل هذه الصورة واشرحها");
+      (currentAttachment?.kind === "pdf"
+        ? "اقرأ ملف PDF ده بالكامل ولخصه واشرحه بدقة ووضوح."
+        : "حلل هذه الصورة واشرحها بالتفصيل.");
 
     const userMsg: ChatMessage = {
       id: createId("msg"),
@@ -840,16 +947,23 @@ export default function App() {
           Boolean(currentActiveApp) && !isActiveWebsite,
           Boolean(currentAttachment)
         );
-    const intent = detectMediaIntent(
-      promptText,
-      Boolean(currentAttachment),
-      currentAttachment?.kind
-    );
+    const intent = detectMediaIntent(promptText);
 
     try {
       if (websiteIntent) {
+        if (!requirePaidOrOpenModal()) {
+          const lockedMsg = language.startsWith("ar")
+            ? "بناء المواقع ميزة مدفوعة — اشترك في الباقة الشهرية عبر اتصالات كاش لتفعيل جميع المميزات لمدة شهر واحد (30 يوم) وبعدها تقفل تلقائياً."
+            : "Website building is a paid feature — subscribe via Etisalat Cash for 1 month (30 days) to unlock.";
+          const finalMessages = initialMessages.map((m) =>
+            m.id === assistantMsgId ? { ...m, text: lockedMsg } : m
+          );
+          setMessages(finalMessages);
+          await persistCurrentChat(currentChatId, finalMessages);
+          return;
+        }
         setStatusNote(strings.websiteBuilding);
-        const res = await fetch("/api/build-website", {
+        const res = await authFetch("/api/build-website", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
@@ -952,8 +1066,19 @@ export default function App() {
         setMessages(finalMessages);
         await persistCurrentChat(currentChatId, finalMessages, siteItem.id);
       } else if (appIntent) {
+        if (!requirePaidOrOpenModal()) {
+          const lockedMsg = language.startsWith("ar")
+            ? "بناء التطبيقات ميزة مدفوعة — اشترك في الباقة الشهرية عبر اتصالات كاش لتفعيل جميع المميزات لمدة شهر واحد (30 يوم) وبعدها تقفل تلقائياً."
+            : "App building is a paid feature — subscribe via Etisalat Cash for 1 month (30 days) to unlock.";
+          const finalMessages = initialMessages.map((m) =>
+            m.id === assistantMsgId ? { ...m, text: lockedMsg } : m
+          );
+          setMessages(finalMessages);
+          await persistCurrentChat(currentChatId, finalMessages);
+          return;
+        }
         setStatusNote(strings.appBuilderBuilding);
-        const res = await fetch("/api/build-app", {
+        const res = await authFetch("/api/build-app", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
@@ -1036,110 +1161,31 @@ export default function App() {
         );
         setMessages(finalMessages);
         await persistCurrentChat(currentChatId, finalMessages, appItem.id);
-      } else if (intent !== "chat") {
-        setStatusNote(strings.renderingMedia);
-
-        const planRes = await fetch("/api/media-plan", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            message: promptText,
-            modeHint: intent,
-            language,
-            media: currentAttachment
-              ? {
-                  data: currentAttachment.base64,
-                  mimeType: currentAttachment.mimeType,
-                  kind: currentAttachment.kind,
-                }
-              : undefined,
-          }),
-        });
-
-        const planData = (await planRes.json()) as MediaPlanResponse & {
-          error?: string;
-        };
-        if (!planRes.ok || planData.error) {
-          throw new Error(planData.error || "تعذر تنفيذ المعالجة المطلوبة.");
-        }
-
-        let outputBlob: Blob | null = null;
-        let outKind: "image" | "video" = "image";
-        let outTitle = "Media";
-        let outSource: "edited" | "created" = "created";
-
-        if (
-          planData.mode === "image_edit" &&
-          currentAttachment?.kind === "image" &&
-          planData.imageEdit
-        ) {
-          outKind = "image";
-          outSource = "edited";
-          outTitle = currentAttachment.fileName;
-          outputBlob = await renderEditedImage(
-            currentAttachment.previewUrl,
-            planData.imageEdit
+      } else if (intent === "make_song") {
+        if (!requirePaidOrOpenModal()) {
+          const lockedMsg = language.startsWith("ar")
+            ? "صانع الأغاني ميزة مدفوعة — اشترك عبر اتصالات كاش لتفعيل جميع المميزات لمدة شهر واحد (30 يوم) وبعدها تقفل تلقائياً."
+            : "AI Song Studio is a paid feature — subscribe via Etisalat Cash for 1 month (30 days) to unlock.";
+          const finalMessages = initialMessages.map((m) =>
+            m.id === assistantMsgId ? { ...m, text: lockedMsg } : m
           );
-        } else if (planData.mode === "image_create" && planData.svgArtwork) {
-          outKind = "image";
-          outSource = "created";
-          outTitle = planData.svgArtwork.title || "Art";
-          outputBlob = await renderSvgToPng(planData.svgArtwork.svgCode, outTitle);
-        } else if (
-          (planData.mode === "video_create" || planData.mode === "video_edit") &&
-          planData.videoPlan
-        ) {
-          outKind = "video";
-          outSource = currentAttachment ? "edited" : "created";
-          outTitle = planData.videoPlan.title || "Video";
-          outputBlob = await renderVideoFromPlan(
-            planData.videoPlan,
-            currentAttachment
-              ? {
-                  kind: currentAttachment.kind,
-                  url: currentAttachment.previewUrl,
-                }
-              : undefined
-          );
+          setMessages(finalMessages);
+          await persistCurrentChat(currentChatId, finalMessages);
+          return;
         }
-
-        let generatedRef: ChatMessage["generatedMedia"] | undefined;
-        if (outputBlob) {
-          const genId = createId(outKind);
-          const savedItem: SavedMediaItem = {
-            id: genId,
-            kind: outKind,
-            title: outTitle,
-            source: outSource,
-            mimeType: outputBlob.type,
-            blob: outputBlob,
-            createdAt: Date.now(),
-          };
-          await saveMediaItem(savedItem);
-          setMediaItems((prev) => [savedItem, ...prev]);
-          generatedRef = {
-            id: genId,
-            kind: outKind,
-            mimeType: outputBlob.type,
-            title: outTitle,
-            source: outSource,
-          };
-        }
-
+        setLaunchSongItem(null);
+        setSongStudioOpen(true);
+        const msgText = language.startsWith("ar")
+          ? "فتحتلك **استوديو الأغاني (غناء + مزيكا)** حالاً! اكتب فكرة الأغنية أو كلماتها واختار الستايل وصوت المغني وهتتجهز وتشتغل فوراً 🎵"
+          : "I opened the **AI Song Studio (Vocals + Music)** for you! Describe your song and pick a style and voice to create it right away 🎵";
         const finalMessages = initialMessages.map((m) =>
-          m.id === assistantMsgId
-            ? {
-                ...m,
-                text: planData.reply || "تم التنفيذ بنجاح.",
-                generatedMedia: generatedRef,
-              }
-            : m
+          m.id === assistantMsgId ? { ...m, text: msgText } : m
         );
         setMessages(finalMessages);
         await persistCurrentChat(currentChatId, finalMessages);
       } else {
-        // Streaming fast Q&A via gemini-4-hydrogen
-        const res = await fetch("/api/chat", {
+        // Streaming fast Q&A (Free: text + images | Paid: PDF analysis)
+        const res = await authFetch("/api/chat", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
@@ -1158,6 +1204,9 @@ export default function App() {
 
         if (!res.ok || !res.body) {
           const errJson = await res.json().catch(() => ({}));
+          if (res.status === 402 || errJson.requiresPayment) {
+            setPaymentsOpen(true);
+          }
           throw new Error(errJson.error || "تعذر الاتصال بالخادم.");
         }
 
@@ -1166,32 +1215,46 @@ export default function App() {
         let buffer = "";
         let accumulated = "";
 
+        const parseSseBlock = (block: string) => {
+          for (const rawLine of block.split(/\r?\n/)) {
+            const trimmed = rawLine.trim();
+            if (!trimmed.startsWith("data:")) continue;
+            const payloadStr = trimmed.slice(5).trim();
+            if (!payloadStr) continue;
+            let evt: { type?: string; text?: string; fullText?: string; message?: string } | null = null;
+            try {
+              evt = JSON.parse(payloadStr);
+            } catch {
+              continue;
+            }
+            if (!evt) continue;
+            if (evt.type === "delta" && evt.text) {
+              accumulated += evt.text;
+              setMessages((prev) =>
+                prev.map((m) =>
+                  m.id === assistantMsgId ? { ...m, text: accumulated } : m
+                )
+              );
+            } else if (evt.type === "done" && evt.fullText && !accumulated) {
+              accumulated = evt.fullText;
+            } else if (evt.type === "error") {
+              throw new Error(evt.message || "حدث خطأ في الاستجابة.");
+            }
+          }
+        };
+
         while (true) {
           const { done, value } = await reader.read();
           if (done) break;
           buffer += decoder.decode(value, { stream: true });
           const blocks = buffer.split(/\r?\n\r?\n/);
           buffer = blocks.pop() || "";
-
           for (const block of blocks) {
-            for (const rawLine of block.split(/\r?\n/)) {
-              const trimmed = rawLine.trim();
-              if (!trimmed.startsWith("data:")) continue;
-              const payloadStr = trimmed.slice(5).trim();
-              if (!payloadStr) continue;
-              const evt = JSON.parse(payloadStr);
-              if (evt.type === "delta" && evt.text) {
-                accumulated += evt.text;
-                setMessages((prev) =>
-                  prev.map((m) =>
-                    m.id === assistantMsgId ? { ...m, text: accumulated } : m
-                  )
-                );
-              } else if (evt.type === "error") {
-                throw new Error(evt.message || "حدث خطأ في الاستجابة.");
-              }
-            }
+            parseSseBlock(block);
           }
+        }
+        if (buffer.trim()) {
+          parseSseBlock(buffer);
         }
 
         const finalText = accumulated.trim() || "تم الاستلام.";
@@ -1202,8 +1265,11 @@ export default function App() {
         await persistCurrentChat(currentChatId, finalMessages);
       }
     } catch (err) {
+      const rawMsg = err instanceof Error ? err.message : "";
       const errorMsg =
-        err instanceof Error ? err.message : "حدث خطأ غير متوقع.";
+        !rawMsg || /failed to fetch|networkerror|load failed/i.test(rawMsg)
+          ? "تعذر الاتصال بالخادم حالياً — جرّب الإرسال تاني بعد ثانية."
+          : rawMsg;
       const failedMessages = initialMessages.map((m) =>
         m.id === assistantMsgId
           ? { ...m, text: errorMsg, isError: true }
@@ -1440,24 +1506,56 @@ export default function App() {
                       </div>
                     )}
                     {/* Attached Media Preview inside User Message */}
-                    {msg.attachedMedia && attachedUrl && (
-                      <div className="rounded-xl overflow-hidden border border-[#CBD5E1]/15 bg-black">
-                        {msg.attachedMedia.kind === "video" ? (
-                          <video
-                            src={attachedUrl}
-                            controls
-                            playsInline
-                            className="max-h-64 w-full object-contain"
-                          />
-                        ) : (
-                          <img
-                            src={attachedUrl}
-                            alt={msg.attachedMedia.title}
-                            referrerPolicy="no-referrer"
-                            className="max-h-64 w-full object-contain"
-                          />
-                        )}
-                      </div>
+                    {msg.attachedMedia && (
+                      msg.attachedMedia.kind === "pdf" ? (
+                        <div className="flex items-center justify-between gap-2.5 px-3 py-2.5 rounded-xl border border-cyan-400/35 bg-cyan-500/10">
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            <div className="w-8 h-8 rounded-lg bg-cyan-500/20 text-cyan-300 flex items-center justify-center shrink-0">
+                              <FileText className="w-4 h-4" />
+                            </div>
+                            <div className="min-w-0">
+                              <div className="text-xs font-bold text-white truncate">
+                                {msg.attachedMedia.title}
+                              </div>
+                              <div className="text-[10px] text-cyan-200/80">PDF Document</div>
+                            </div>
+                          </div>
+                          {attachedUrl && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                handleDownloadRef(
+                                  msg.attachedMedia!.id,
+                                  msg.attachedMedia!.title,
+                                  "pdf"
+                                )
+                              }
+                              className="min-h-[34px] min-w-[34px] flex items-center justify-center rounded-lg bg-white/10 text-cyan-200 hover:bg-cyan-500/25 shrink-0"
+                              aria-label={strings.download}
+                            >
+                              <Download className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </div>
+                      ) : attachedUrl ? (
+                        <div className="rounded-xl overflow-hidden border border-[#CBD5E1]/15 bg-black">
+                          {msg.attachedMedia.kind === "video" ? (
+                            <video
+                              src={attachedUrl}
+                              controls
+                              playsInline
+                              className="max-h-64 w-full object-contain"
+                            />
+                          ) : (
+                            <img
+                              src={attachedUrl}
+                              alt={msg.attachedMedia.title}
+                              referrerPolicy="no-referrer"
+                              className="max-h-64 w-full object-contain"
+                            />
+                          )}
+                        </div>
+                      ) : null
                     )}
 
                     {/* Message Text */}
@@ -1560,11 +1658,10 @@ export default function App() {
           {attached && (
             <div className="flex items-center justify-between gap-3 p-2.5 rounded-xl luxury-surface border border-[#6366F1]/40">
               <div className="flex items-center gap-3 min-w-0">
-                {attached.kind === "video" ? (
-                  <video
-                    src={attached.previewUrl}
-                    className="w-14 h-14 rounded-lg object-cover bg-black shrink-0"
-                  />
+                {attached.kind === "pdf" ? (
+                  <div className="w-12 h-12 rounded-lg bg-cyan-500/15 border border-cyan-400/35 text-cyan-300 flex items-center justify-center shrink-0">
+                    <FileText className="w-6 h-6" />
+                  </div>
                 ) : (
                   <img
                     src={attached.previewUrl}
@@ -1573,9 +1670,21 @@ export default function App() {
                     className="w-14 h-14 rounded-lg object-cover bg-black shrink-0"
                   />
                 )}
-                <span className="text-xs font-medium text-[#E5E7EB] truncate">
-                  {attached.fileName}
-                </span>
+                <div className="min-w-0">
+                  <div className="text-xs font-bold text-[#E5E7EB] truncate">
+                    {attached.fileName}
+                  </div>
+                  {attached.kind === "pdf" && (
+                    <div className="text-[10px] text-cyan-300 tabular-nums">
+                      PDF
+                      {attached.fileSize
+                        ? ` · ${(attached.fileSize / (1024 * 1024) >= 1
+                            ? `${(attached.fileSize / (1024 * 1024)).toFixed(1)} MB`
+                            : `${Math.max(1, Math.round(attached.fileSize / 1024))} KB`)}`
+                        : ""}
+                    </div>
+                  )}
+                </div>
               </div>
               <button
                 type="button"
@@ -1588,66 +1697,97 @@ export default function App() {
             </div>
           )}
 
-          {/* Input + Gallery Share + Send + Live STiMAi beside the keyboard */}
+          {/* Mobile-first Composer: Spacious Input + Send + Free Live Voice Circle, with Attachment Actions row */}
           <form
             onSubmit={(e) => {
               e.preventDefault();
-              sendMessage();
+              void sendMessage();
             }}
-            className="flex items-end gap-2"
+            className="space-y-2"
           >
-            {/* Hidden Gallery File Input */}
+            {/* Hidden Free Image File Input */}
             <input
               ref={fileInputRef}
               type="file"
-              accept="image/*,video/*"
+              accept="image/*"
+              onChange={handleFileChange}
+              className="hidden"
+            />
+            {/* Hidden Paid PDF File Input */}
+            <input
+              ref={pdfInputRef}
+              type="file"
+              accept="application/pdf,.pdf"
               onChange={handleFileChange}
               className="hidden"
             />
 
-            {/* Send CTA (moved to Gallery Share slot) */}
-            <button
-              type="submit"
-              disabled={isSending || (!inputText.trim() && !attached)}
-              className="min-h-[46px] min-w-[46px] flex items-center justify-center rounded-xl luxury-gold-btn text-white hover:brightness-110 disabled:opacity-40 disabled:cursor-not-allowed transition-all shrink-0"
-              aria-label={strings.send}
-            >
-              <Send className="w-4 h-4" />
-            </button>
+            <div className="flex items-center gap-2">
+              {/* Send CTA */}
+              <button
+                type="submit"
+                disabled={isSending || (!inputText.trim() && !attached)}
+                className="min-h-[46px] min-w-[46px] flex items-center justify-center rounded-xl luxury-gold-btn text-white hover:brightness-110 disabled:opacity-40 disabled:cursor-not-allowed transition-all shrink-0"
+                aria-label={strings.send}
+              >
+                <Send className="w-4 h-4" />
+              </button>
 
-            {/* Keyboard Input Field */}
-            <div className="flex-1 flex items-center luxury-surface border border-[#CBD5E1]/20 focus-within:border-[#6366F1]/80 rounded-xl px-3.5 py-1.5 min-h-[46px]">
-              <input
-                type="text"
-                enterKeyHint="send"
-                value={inputText}
-                onChange={(e) => setInputText(e.target.value)}
-                placeholder={strings.inputPlaceholder}
-                className="w-full bg-transparent text-sm sm:text-[15px] text-[#F3F4F6] placeholder-[#828A9B] focus:outline-none py-1.5"
-              />
+              {/* Spacious Keyboard Input Field */}
+              <div className="flex-1 min-w-0 flex items-center luxury-surface border border-[#CBD5E1]/20 focus-within:border-[#6366F1]/80 rounded-xl px-3.5 py-1.5 min-h-[46px]">
+                <input
+                  type="text"
+                  enterKeyHint="send"
+                  value={inputText}
+                  onChange={(e) => setInputText(e.target.value)}
+                  placeholder={strings.inputPlaceholder}
+                  className="w-full min-w-0 bg-transparent text-sm sm:text-[15px] text-[#F3F4F6] placeholder-[#828A9B] focus:outline-none py-1.5"
+                />
+              </div>
+
+              {/* Free Live Voice Circle Button */}
+              <button
+                type="button"
+                onClick={() => setLiveOpen(true)}
+                className="min-h-[46px] px-3 sm:px-4 rounded-xl luxury-surface border-[1.5px] thin-color-ring text-[#F1F5F9] hover:brightness-110 inline-flex items-center gap-1.5 text-xs sm:text-sm font-bold whitespace-nowrap shrink-0 transition-all"
+                dir="ltr"
+                aria-label={strings.liveButton}
+              >
+                <Mic className="w-4 h-4 text-[#6366F1] shrink-0" />
+                <span className="hidden sm:inline">{strings.liveButton}</span>
+                <span className="sm:hidden">Live</span>
+              </button>
             </div>
 
-            {/* Share Image/Video from Gallery Button (moved to Send slot) */}
-            <button
-              type="button"
-              onClick={() => fileInputRef.current?.click()}
-              className="min-h-[46px] min-w-[46px] flex items-center justify-center rounded-xl luxury-surface border border-[#CBD5E1]/20 text-[#CBD5E1] hover:border-[#6366F1]/65 hover:text-[#A5B4FC] transition-colors shrink-0"
-              aria-label={strings.shareMedia}
-              title={strings.shareMedia}
-            >
-              <ImagePlus className="w-5 h-5" />
-            </button>
+            <div className="flex items-center gap-2">
+              {/* Free Image Upload Button */}
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                className="min-h-[36px] px-3 rounded-lg luxury-surface border border-[#CBD5E1]/18 text-[#E2E8F0] hover:border-[#6366F1]/65 hover:text-[#A5B4FC] inline-flex items-center gap-1.5 text-xs font-semibold transition-colors"
+                aria-label={language.startsWith("ar") ? "إرسال صورة (مجاني)" : "Send image (free)"}
+              >
+                <ImagePlus className="w-4 h-4 text-[#38BDF8] shrink-0" />
+                <span>{language.startsWith("ar") ? "إرسال صورة (مجاني)" : "Image (Free)"}</span>
+              </button>
 
-            {/* Live STiMAi Button right next to the keyboard */}
-            <button
-              type="button"
-              onClick={() => setLiveOpen(true)}
-              className="min-h-[46px] px-3.5 sm:px-4 rounded-xl luxury-surface border-[1.5px] thin-color-ring text-[#F1F5F9] hover:brightness-110 inline-flex items-center gap-2 text-xs sm:text-sm font-bold whitespace-nowrap shrink-0 transition-all"
-              dir="ltr"
-            >
-              <Mic className="w-4 h-4 text-[#6366F1] shrink-0" />
-              <span>{strings.liveButton}</span>
-            </button>
+              {/* Paid PDF Upload Button */}
+              <button
+                type="button"
+                onClick={() => {
+                  if (!requirePaidOrOpenModal()) return;
+                  pdfInputRef.current?.click();
+                }}
+                className="min-h-[36px] px-3 rounded-lg luxury-surface border border-cyan-400/35 text-cyan-200 hover:border-cyan-300 inline-flex items-center gap-1.5 text-xs font-bold transition-colors"
+                aria-label={language.startsWith("ar") ? "إرسال ملف PDF" : "Send PDF"}
+              >
+                <FileText className="w-4 h-4 shrink-0" />
+                <span>{language.startsWith("ar") ? "ملف PDF" : "PDF"}</span>
+                {!isAllPaidUnlocked && (
+                  <Lock className="w-3 h-3 text-amber-300 shrink-0" />
+                )}
+              </button>
+            </div>
           </form>
         </div>
       </footer>
@@ -1668,59 +1808,74 @@ export default function App() {
         onClearChats={handleClearChats}
         onDeleteMedia={handleDeleteMedia}
         onClearMediaKind={handleClearMediaKind}
-        onLaunchApp={handleLaunchApp}
+        onLaunchApp={(appId) => {
+          if (requirePaidOrOpenModal()) handleLaunchApp(appId);
+        }}
         onLaunchGame={(game) => {
+          if (!requirePaidOrOpenModal()) return;
           setLaunchGameItem(game);
           setGameStudioOpen(true);
         }}
         onOpenHomeworkItem={(hw) => {
+          if (!requirePaidOrOpenModal()) return;
           setLaunchHomeworkItem(hw);
           setHomeworkOpen(true);
         }}
         onDeleteHomework={handleDeleteHomework}
         onClearHomework={handleClearHomework}
         onOpenSongItem={(song) => {
+          if (!requirePaidOrOpenModal()) return;
           setLaunchSongItem(song);
           setSongStudioOpen(true);
         }}
         onDeleteSong={handleDeleteSong}
         onClearSongs={handleClearSongs}
-        onShareApp={handleOpenShareApp}
+        onShareApp={(app) => {
+          if (requirePaidOrOpenModal()) handleOpenShareApp(app);
+        }}
         onDeleteApp={handleDeleteApp}
         onClearApps={handleClearApps}
         onClearGames={handleClearGames}
         onClearWebsites={handleClearWebsites}
-        onOpenCompanion={() => setCompanionOpen(true)}
+        onOpenCompanion={() => {
+          if (requirePaidOrOpenModal()) setCompanionOpen(true);
+        }}
         onOpenAppBuilder={() => {
+          if (!requirePaidOrOpenModal()) return;
           setLaunchAppId(null);
           setAppBuilderOpen(true);
         }}
         onOpenWebsiteBuilder={() => {
+          if (!requirePaidOrOpenModal()) return;
           setLaunchSiteId(null);
           setWebsiteBuilderOpen(true);
         }}
         onOpenGameStudio={() => {
+          if (!requirePaidOrOpenModal()) return;
           setLaunchGameItem(null);
           setGameStudioOpen(true);
         }}
         onOpenHomework={() => {
+          if (!requirePaidOrOpenModal()) return;
           setLaunchHomeworkItem(null);
           setHomeworkOpen(true);
         }}
-        onOpenImageStudio={() => setImageStudioOpen(true)}
-        onOpenVideoStudio={() => setVideoStudioOpen(true)}
         onOpenSongStudio={() => {
+          if (!requirePaidOrOpenModal()) return;
           setLaunchSongItem(null);
           setSongStudioOpen(true);
         }}
         onOpenAccount={() => setAccountOpen(true)}
         accountName={account?.name}
-        onOpenSocialAutoReply={() => setSocialAutoReplyOpen(true)}
+        isAllPaidUnlocked={isAllPaidUnlocked}
+        onOpenSocialAutoReply={() => {
+          if (requirePaidOrOpenModal()) setSocialAutoReplyOpen(true);
+        }}
         onOpenPayments={() => setPaymentsOpen(true)}
         onWipeAllData={handleWipeAllMyData}
       />
 
-      {/* Full-Screen Live STiMAi Voice Call Circle */}
+      {/* Full-Screen Live STiMAi Voice Call Circle (FREE) */}
       <LiveStiMAiModal
         open={liveOpen}
         onClose={() => setLiveOpen(false)}
@@ -1734,9 +1889,7 @@ export default function App() {
         onClose={() => setCompanionOpen(false)}
         language={language}
         strings={strings}
-        isUnlocked={Boolean(
-          activePaidServices.characters && activePaidServices.characters > Date.now()
-        )}
+        isUnlocked={isAllPaidUnlocked}
         onRequirePayment={() => {
           setCompanionOpen(false);
           setPaymentsOpen(true);
@@ -1745,7 +1898,7 @@ export default function App() {
 
       {/* 5K Pro Game Studio */}
       <GameStudioModal
-        open={gameStudioOpen}
+        open={gameStudioOpen && isAllPaidUnlocked}
         onClose={() => {
           setGameStudioOpen(false);
           setLaunchGameItem(null);
@@ -1758,7 +1911,7 @@ export default function App() {
 
       {/* Homework & Exam Tutor */}
       <HomeworkModal
-        open={homeworkOpen}
+        open={homeworkOpen && isAllPaidUnlocked}
         onClose={() => {
           setHomeworkOpen(false);
           setLaunchHomeworkItem(null);
@@ -1769,27 +1922,9 @@ export default function App() {
         onHomeworkSaved={handleHomeworkSaved}
       />
 
-      {/* AI Image & Logo Studio */}
-      <ImageStudioModal
-        open={imageStudioOpen}
-        onClose={() => setImageStudioOpen(false)}
-        language={language}
-        strings={strings}
-        onImageSaved={handleVideoSavedFromStudio}
-      />
-
-      {/* AI Video Studio */}
-      <VideoStudioModal
-        open={videoStudioOpen}
-        onClose={() => setVideoStudioOpen(false)}
-        language={language}
-        strings={strings}
-        onVideoSaved={handleVideoSavedFromStudio}
-      />
-
       {/* AI Song Studio */}
       <SongStudioModal
-        open={songStudioOpen}
+        open={songStudioOpen && isAllPaidUnlocked}
         onClose={() => {
           setSongStudioOpen(false);
           setLaunchSongItem(null);
@@ -1802,7 +1937,7 @@ export default function App() {
 
       {/* Consent-Gated WhatsApp & Facebook Auto-Reply Hub */}
       <SocialAutoReplyModal
-        open={socialAutoReplyOpen}
+        open={socialAutoReplyOpen && isAllPaidUnlocked}
         onClose={() => setSocialAutoReplyOpen(false)}
         language={language}
         strings={strings}
@@ -1860,7 +1995,7 @@ export default function App() {
 
       {/* Full-Screen Interactive App Builder */}
       <AppBuilderModal
-        open={appBuilderOpen}
+        open={appBuilderOpen && isAllPaidUnlocked}
         onClose={() => {
           setAppBuilderOpen(false);
           setLaunchAppId(null);
@@ -1875,7 +2010,7 @@ export default function App() {
 
       {/* Full-Screen Website Builder & Google SEO Publisher */}
       <WebsiteBuilderModal
-        open={websiteBuilderOpen}
+        open={websiteBuilderOpen && isAllPaidUnlocked}
         onClose={() => {
           setWebsiteBuilderOpen(false);
           setLaunchSiteId(null);
@@ -1889,7 +2024,7 @@ export default function App() {
 
       {/* Publish / WhatsApp / Copy / File Manager Modal */}
       <AppShareModal
-        open={Boolean(shareAppItem)}
+        open={Boolean(shareAppItem) && isAllPaidUnlocked}
         appItem={shareAppItem}
         strings={strings}
         onClose={() => setShareAppItem(null)}

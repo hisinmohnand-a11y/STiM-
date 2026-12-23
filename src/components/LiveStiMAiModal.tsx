@@ -207,6 +207,8 @@ export function LiveStiMAiModal({
 
       const inputCtx = new AudioContext({ sampleRate: 16000 });
       const outputCtx = new AudioContext({ sampleRate: 24000 });
+      await inputCtx.resume().catch(() => {});
+      await outputCtx.resume().catch(() => {});
       inputCtxRef.current = inputCtx;
       outputCtxRef.current = outputCtx;
       nextStartTimeRef.current = outputCtx.currentTime;

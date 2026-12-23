@@ -22,6 +22,7 @@ import yaraPortraitUrl from "../assets/images/companion_yara_1797610965186.jpg";
 import teacherPortraitUrl from "../assets/images/companion_teacher_1797631058777.jpg";
 import doctorPortraitUrl from "../assets/images/companion_doctor_v3_1797631489793.jpg";
 import psychologistPortraitUrl from "../assets/images/companion_psychologist_v3_1797632657132.jpg";
+import { readStoredOwnerToken } from "../lib/authClient";
 import type { UiStrings } from "../lib/i18n";
 import type { LanguageCode } from "../types/stimai";
 
@@ -1374,12 +1375,13 @@ export function AvatarCompanionModal({
       const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
       const apiGender =
         gender === "male" || gender === "teacher" ? "male" : "female";
+      const ownerTok = readStoredOwnerToken();
       const ws = new WebSocket(
         `${proto}//${window.location.host}/live?lang=${encodeURIComponent(
           language
         )}&gender=${encodeURIComponent(apiGender)}&character=${encodeURIComponent(
           gender
-        )}`
+        )}${ownerTok ? `&ownerToken=${encodeURIComponent(ownerTok)}` : ""}`
       );
       wsRef.current = ws;
 

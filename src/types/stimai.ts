@@ -2,17 +2,18 @@ export type LanguageCode = "ar" | "en" | "fr" | "es" | "de" | "tr" | (string & {
 
 export interface AttachedMedia {
   id: string;
-  kind: "image" | "video";
+  kind: "image" | "video" | "pdf";
   mimeType: string;
   base64: string;
   previewUrl: string;
   fileName: string;
+  fileSize?: number;
   blob: Blob;
 }
 
 export interface ChatMessageMediaRef {
   id: string;
-  kind: "image" | "video";
+  kind: "image" | "video" | "pdf";
   mimeType: string;
   title: string;
   source: "uploaded" | "edited" | "created";
@@ -39,7 +40,7 @@ export interface ChatSession {
 
 export interface SavedMediaItem {
   id: string;
-  kind: "image" | "video";
+  kind: "image" | "video" | "pdf";
   title: string;
   source: "uploaded" | "edited" | "created";
   mimeType: string;

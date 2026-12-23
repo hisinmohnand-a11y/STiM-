@@ -10,6 +10,7 @@ import {
   Share2,
   X,
 } from "lucide-react";
+import { authFetch } from "../lib/authClient";
 import type { UiStrings } from "../lib/i18n";
 import type { SavedAppItem } from "../types/stimai";
 
@@ -109,7 +110,7 @@ export function AppShareModal({
     setIsPublishing(true);
     setPublishError("");
     try {
-      const res = await fetch("/api/publish-app", {
+      const res = await authFetch("/api/publish-app", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({

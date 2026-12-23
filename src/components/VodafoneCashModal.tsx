@@ -50,7 +50,7 @@ interface PaymentPlanDef {
   unlocks: Exclude<ServicePlanId, "vip_all">[];
 }
 
-type DurationOptionId = "month_1" | "month_2" | "year_1";
+type DurationOptionId = "month_1";
 
 interface DurationOptionDef {
   id: DurationOptionId;
@@ -62,8 +62,6 @@ interface DurationOptionDef {
 
 const DEFAULT_DURATIONS: DurationOptionDef[] = [
   { id: "month_1", labelAr: "شهر واحد", labelEn: "1 Month", days: 30, multiplier: 1 },
-  { id: "month_2", labelAr: "شهرين", labelEn: "2 Months", days: 60, multiplier: 2 },
-  { id: "year_1", labelAr: "سنة كاملة", labelEn: "1 Year", days: 365, multiplier: 12 },
 ];
 
 interface PaymentRequestRecord {
@@ -145,7 +143,7 @@ export function VodafoneCashModal({
   const applyPayload = (data: Record<string, unknown>) => {
     if (Array.isArray(data.plans)) setPlans(data.plans as PaymentPlanDef[]);
     if (Array.isArray(data.durationOptions) && data.durationOptions.length > 0) {
-      setDurationOptions(data.durationOptions as DurationOptionDef[]);
+      setDurationOptions((data.durationOptions as DurationOptionDef[]).slice(0, 1));
     }
     setIsOwnerVip(Boolean(data.isOwnerVip));
     setWhatsappConfigured(Boolean(data.whatsappAutoNotifyConfigured));
@@ -431,8 +429,8 @@ export function VodafoneCashModal({
                 <MessageCircle className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
                 <span className="leading-relaxed">
                   {isRtl
-                    ? "مش محتاج تبعت أي حاجة على واتساب بنفسك! اكتب اسمك ورقمك وارفع صورة الدفع، والسيستم نفسه هيبعت الطلب لصاحب التطبيق على واتساب بأزرار موافقة — وأول ما يضغط موافق هيتفتحلك العرض لوحده."
-                    : "You don't send anything on WhatsApp yourself! Upload your receipt and our system automatically messages the owner with Approve/Reject buttons."}
+                    ? "المجاني فقط: الدردشة الكتابية العادية + إرسال الصور + الدائرة الصوتية. باقي المميزات (وإرسال PDF) مدفوعة — اكتب اسمك ورقمك وارفع صورة تحويل اتصالات كاش، والسيستم هيبعت البيانات تلقائياً لصاحب التطبيق على واتساب بأزرار موافقة. لو وافق، الكل يشتغل عندك شهر واحد (30 يوم) وبعدها يقفل تلقائياً لحين التجديد."
+                    : "Free: regular text chat, sending images, and the live voice circle. All other features (and PDF analysis) are paid. Submit your name, phone, and Etisalat Cash receipt — the owner approves on WhatsApp and everything unlocks for 30 days then auto-locks."}
                 </span>
               </div>
 
@@ -481,36 +479,20 @@ export function VodafoneCashModal({
                 </div>
               )}
 
-              {/* Duration Selector */}
-              <div className="rounded-2xl bg-[#0E1326] border border-[#6366F1]/30 p-3.5 space-y-2.5">
-                <div className="text-xs font-bold text-[#A5B4FC]">
-                  {isRtl ? "اختر مدة الاشتراك:" : "Choose subscription duration:"}
+              {/* Fixed 1-Month (30 Days) Subscription Rule */}
+              <div className="rounded-2xl bg-[#0E1326] border border-[#6366F1]/35 p-3.5 flex items-center justify-between gap-3">
+                <div className="space-y-0.5">
+                  <div className="text-xs font-bold text-[#A5B4FC]">
+                    {isRtl ? "مدة الاشتراك: شهر واحد فقط (30 يوم)" : "Duration: 1 Month (30 Days)"}
+                  </div>
+                  <div className="text-[11px] text-[#94A3B8]">
+                    {isRtl
+                      ? "بعد موافقة المالك يشتغل كل التطبيق لمدة شهر واحد، وبعدها يقفل تلقائياً."
+                      : "After owner approval, all features work for 30 days then auto-lock."}
+                  </div>
                 </div>
-                <div className="grid grid-cols-3 gap-2">
-                  {durationOptions.map((dur) => {
-                    const activeDur = selectedDurationId === dur.id;
-                    return (
-                      <button
-                        key={dur.id}
-                        type="button"
-                        onClick={() => setSelectedDurationId(dur.id)}
-                        className={`min-h-[44px] px-2.5 rounded-xl border text-xs font-bold transition-all flex flex-col items-center justify-center ${
-                          activeDur
-                            ? "luxury-gold-btn text-white border-transparent"
-                            : "bg-black/35 text-[#CBD5E1] border-white/12 hover:border-[#6366F1]/60"
-                        }`}
-                      >
-                        <span>{isRtl ? dur.labelAr : dur.labelEn}</span>
-                        <span
-                          className={`text-[10px] font-medium ${
-                            activeDur ? "text-white/85" : "text-[#94A3B8]"
-                          }`}
-                        >
-                          {isRtl ? `${dur.days} يوم` : `${dur.days} days`}
-                        </span>
-                      </button>
-                    );
-                  })}
+                <div className="px-3 py-1.5 rounded-xl luxury-gold-btn text-white text-xs font-bold shrink-0">
+                  {isRtl ? "30 يوم" : "30 Days"}
                 </div>
               </div>
 
@@ -559,8 +541,8 @@ export function VodafoneCashModal({
                     ) : (
                       <span className="text-[#94A3B8]">
                         {isRtl
-                          ? "يفتح جميع المميزات الـ 7 تلقائياً بعد موافقة المالك"
-                          : "Unlocks all 7 features automatically upon approval"}
+                          ? "يفتح كل المميزات المدفوعة (مع PDF) لمدة شهر واحد بعد موافقة المالك"
+                          : "Unlocks all paid features (including PDF) for 30 days upon approval"}
                       </span>
                     )}
                   </div>
@@ -832,11 +814,7 @@ export function VodafoneCashModal({
                           <div className="text-xs font-bold text-[#F1F5F9]">
                             {getPlanTitle(req.planId)} ·{" "}
                             <span className="text-cyan-300">
-                              {req.durationDays === 365
-                                ? isRtl ? "سنة" : "1 Year"
-                                : req.durationDays === 60
-                                ? isRtl ? "شهرين" : "2 Months"
-                                : isRtl ? "شهر" : "1 Month"}
+                              {isRtl ? "شهر واحد (30 يوم)" : "1 Month (30 Days)"}
                             </span>{" "}
                             ·{" "}
                             <span className="tabular-nums">

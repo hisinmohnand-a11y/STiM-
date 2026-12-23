@@ -118,7 +118,7 @@ export async function deleteMediaItemById(id: string): Promise<void> {
   });
 }
 
-export async function clearMediaByKind(kind: "image" | "video"): Promise<void> {
+export async function clearMediaByKind(kind: "image" | "video" | "pdf"): Promise<void> {
   const all = await getAllMedia();
   const db = await openVault();
   return new Promise((resolve, reject) => {

@@ -40,6 +40,25 @@ export function getMemorySessionToken(): string | null {
   return memorySessionToken;
 }
 
+export function readStoredOwnerToken(): string | null {
+  try {
+    const local = localStorage.getItem("stimai_social_owner_token");
+    if (local && local.length >= 16) return local;
+  } catch {
+    // Ignore storage error
+  }
+  try {
+    const match = document.cookie.match(/(?:^|;\s*)stimai_owner_tok=([^;]+)/);
+    if (match) {
+      const tok = decodeURIComponent(match[1]);
+      if (tok && tok.length >= 16) return tok;
+    }
+  } catch {
+    // Ignore cookie error
+  }
+  return null;
+}
+
 export function authHeaders(extra?: Record<string, string>): Record<string, string> {
   const headers: Record<string, string> = {
     "X-Requested-With": "STiMAi",
@@ -47,6 +66,10 @@ export function authHeaders(extra?: Record<string, string>): Record<string, stri
   };
   if (memorySessionToken) {
     headers.Authorization = `Bearer ${memorySessionToken}`;
+  }
+  const ownerTok = readStoredOwnerToken();
+  if (ownerTok && !headers["X-Owner-Token"]) {
+    headers["X-Owner-Token"] = ownerTok;
   }
   return headers;
 }

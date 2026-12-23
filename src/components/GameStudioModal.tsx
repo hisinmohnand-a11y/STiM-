@@ -14,6 +14,7 @@ import {
   X,
   Zap,
 } from "lucide-react";
+import { authFetch } from "../lib/authClient";
 import type { UiStrings } from "../lib/i18n";
 import { saveAppItem } from "../lib/vaultDb";
 import type { LanguageCode, SavedAppItem } from "../types/stimai";
@@ -163,7 +164,7 @@ export function GameStudioModal({
     }, 350);
 
     try {
-      const response = await fetch("/api/build-game", {
+      const response = await authFetch("/api/build-game", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({

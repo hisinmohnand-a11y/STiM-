@@ -21,6 +21,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
+import { authFetch } from "../lib/authClient";
 import type { UiStrings } from "../lib/i18n";
 import { deleteAppById, getAllApps, saveAppItem } from "../lib/vaultDb";
 import type { LanguageCode, SavedAppItem } from "../types/stimai";
@@ -224,7 +225,7 @@ export function WebsiteBuilderModal({
     setTab("preview");
 
     try {
-      const res = await fetch("/api/build-website", {
+      const res = await authFetch("/api/build-website", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -333,7 +334,7 @@ export function WebsiteBuilderModal({
     setErrorText("");
 
     try {
-      const res = await fetch("/api/publish-website", {
+      const res = await authFetch("/api/publish-website", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({

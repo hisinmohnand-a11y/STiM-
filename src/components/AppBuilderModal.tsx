@@ -16,6 +16,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
+import { authFetch } from "../lib/authClient";
 import type { UiStrings } from "../lib/i18n";
 import { deleteAppById, getAllApps, saveAppItem } from "../lib/vaultDb";
 import type { LanguageCode, SavedAppItem } from "../types/stimai";
@@ -115,7 +116,7 @@ export function AppBuilderModal({
     setTab("preview");
 
     try {
-      const res = await fetch("/api/build-app", {
+      const res = await authFetch("/api/build-app", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({

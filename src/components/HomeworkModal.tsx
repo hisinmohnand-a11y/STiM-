@@ -11,6 +11,7 @@ import {
   X,
   XCircle,
 } from "lucide-react";
+import { authFetch } from "../lib/authClient";
 import type { UiStrings } from "../lib/i18n";
 import { saveHomeworkItem } from "../lib/vaultDb";
 import type {
@@ -150,7 +151,7 @@ export function HomeworkModal({
         setSelectedAnswers({});
         setQuizChecked(false);
         setAnswerText("");
-        const res = await fetch("/api/homework-quiz", {
+        const res = await authFetch("/api/homework-quiz", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
@@ -185,7 +186,7 @@ export function HomeworkModal({
       } else {
         setAnswerText("");
         setQuizQuestions([]);
-        const res = await fetch("/api/homework-solve", {
+        const res = await authFetch("/api/homework-solve", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({

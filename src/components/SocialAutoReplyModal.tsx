@@ -4,9 +4,11 @@ import {
   Briefcase,
   Check,
   Copy,
+  ExternalLink,
   Instagram,
   Loader2,
   MessageCircle,
+  Phone,
   PowerOff,
   Send,
   ShieldCheck,
@@ -14,6 +16,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
+import { authFetch } from "../lib/authClient";
 import type { UiStrings } from "../lib/i18n";
 import type { LanguageCode } from "../types/stimai";
 
@@ -36,6 +39,7 @@ interface SocialConfigState {
   consentAccepted: boolean;
   consentAt: number | null;
   whatsappEnabled: boolean;
+  whatsappNumber: string;
   facebookEnabled: boolean;
   instagramEnabled: boolean;
   twitterEnabled: boolean;
@@ -87,6 +91,7 @@ export function SocialAutoReplyModal({
     consentAccepted: false,
     consentAt: null,
     whatsappEnabled: false,
+    whatsappNumber: "",
     facebookEnabled: false,
     instagramEnabled: false,
     twitterEnabled: false,
@@ -111,6 +116,24 @@ export function SocialAutoReplyModal({
   const [statusBanner, setStatusBanner] = useState("");
   const [errorMsg, setErrorMsg] = useState("");
   const [copiedWebhook, setCopiedWebhook] = useState(false);
+
+  // Meta live authorization check state
+  const [metaCheckLoading, setMetaCheckLoading] = useState(false);
+  const [metaCheckInfo, setMetaCheckInfo] = useState<{
+    connected: boolean;
+    verifiedName?: string;
+    qualityRating?: string;
+    message?: string;
+  } | null>(null);
+
+  // Direct WhatsApp outbound send state
+  const [waRecipient, setWaRecipient] = useState("");
+  const [waText, setWaText] = useState("");
+  const [isSendingWa, setIsSendingWa] = useState(false);
+  const [waSendFeedback, setWaSendFeedback] = useState<{
+    ok: boolean;
+    text: string;
+  } | null>(null);
 
   // Dynamic updates / announcements state
   const [newUpdateText, setNewUpdateText] = useState("");
@@ -137,6 +160,7 @@ export function SocialAutoReplyModal({
             consentAccepted: Boolean(data.config.consentAccepted),
             consentAt: data.config.consentAt ?? null,
             whatsappEnabled: Boolean(data.config.whatsappEnabled),
+            whatsappNumber: data.config.whatsappNumber || "",
             facebookEnabled: Boolean(data.config.facebookEnabled),
             instagramEnabled: Boolean(data.config.instagramEnabled),
             twitterEnabled: Boolean(data.config.twitterEnabled),
@@ -177,7 +201,7 @@ export function SocialAutoReplyModal({
     setErrorMsg("");
     setStatusBanner("");
     try {
-      const res = await fetch("/api/social-config", {
+      const res = await authFetch("/api/social-config", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ ownerToken, ...next }),
@@ -249,13 +273,25 @@ export function SocialAutoReplyModal({
           twitter: "Twitter (X)",
         };
 
+    const serverReadyMap: Record<SocialPlatformId, boolean> = {
+      whatsapp: metaReady.whatsappServerReady,
+      facebook: metaReady.facebookServerReady,
+      instagram: metaReady.instagramServerReady,
+      twitter: metaReady.twitterServerReady,
+    };
+    const isLiveReady = serverReadyMap[platform] && metaReady.webhookVerifyReady;
+
     try {
       await saveConfig(
         next,
         nextVal
-          ? isRtl
-            ? `تم ربط وتفعيل حساب ${names[platform]} تلقائياً بنجاح! الذكاء جاهز يرد على عملائك.`
-            : `${names[platform]} connected and enabled automatically!`
+          ? isLiveReady
+            ? isRtl
+              ? `تم ربط وتفعيل حساب ${names[platform]} بالكامل! الذكاء يرد على عملائك تلقائياً الآن.`
+              : `${names[platform]} connected & live!`
+            : isRtl
+            ? `تم حفظ إعدادات الرد التلقائي لـ ${names[platform]}! باقي خطوة واحدة فقط: أضف مفاتيح الربط الرسمية في إعدادات الخادم (Secrets) وانسخ رابط الـ Webhook بالأسفل لتشتغل الرسائل الحية.`
+            : `${names[platform]} reply settings saved! Live replies require completing Meta server setup below.`
           : isRtl
           ? `تم فصل وإيقاف ${names[platform]}.`
           : `${names[platform]} disconnected.`
@@ -272,7 +308,7 @@ export function SocialAutoReplyModal({
     setErrorMsg("");
     setStatusBanner("");
     try {
-      const res = await fetch("/api/social-updates", {
+      const res = await authFetch("/api/social-updates", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ ownerToken, text }),
@@ -300,7 +336,7 @@ export function SocialAutoReplyModal({
   const handleDeleteUpdate = async (id: string) => {
     setErrorMsg("");
     try {
-      const res = await fetch("/api/social-updates/delete", {
+      const res = await authFetch("/api/social-updates/delete", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ ownerToken, id }),
@@ -319,7 +355,7 @@ export function SocialAutoReplyModal({
     setErrorMsg("");
     setStatusBanner("");
     try {
-      await fetch("/api/social-disconnect", {
+      await authFetch("/api/social-disconnect", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ ownerToken }),
@@ -328,6 +364,7 @@ export function SocialAutoReplyModal({
         consentAccepted: false,
         consentAt: null,
         whatsappEnabled: false,
+        whatsappNumber: "",
         facebookEnabled: false,
         instagramEnabled: false,
         twitterEnabled: false,
@@ -367,12 +404,12 @@ export function SocialAutoReplyModal({
     setSimSource(null);
     setErrorMsg("");
     try {
-      await fetch("/api/social-config", {
+      await authFetch("/api/social-config", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ ownerToken, ...config }),
       });
-      const res = await fetch("/api/social-preview-reply", {
+      const res = await authFetch("/api/social-preview-reply", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -400,11 +437,105 @@ export function SocialAutoReplyModal({
     }
   };
 
+  const handleMetaCheck = async () => {
+    setMetaCheckLoading(true);
+    setMetaCheckInfo(null);
+    try {
+      const res = await authFetch("/api/social-meta-check");
+      const data = await res.json();
+      setMetaCheckInfo({
+        connected: Boolean(data?.connected),
+        verifiedName: data?.verifiedName,
+        qualityRating: data?.qualityRating,
+        message: data?.message || data?.error,
+      });
+    } catch {
+      setMetaCheckInfo({
+        connected: false,
+        message: isRtl ? "تعذر فحص الربط مع Meta الآن." : "Could not check Meta connection.",
+      });
+    } finally {
+      setMetaCheckLoading(false);
+    }
+  };
+
+  const toWaMeDigits = (raw: string): string => {
+    const digits = raw.replace(/\D/g, "");
+    if (/^01[0125]\d{8}$/.test(digits)) return `20${digits.slice(1)}`;
+    if (/^\d{10,15}$/.test(digits)) return digits;
+    return "";
+  };
+
+  const handleSendWhatsApp = async () => {
+    const toPhone = waRecipient.trim();
+    const message = waText.trim();
+    if (!toPhone || !message || isSendingWa) return;
+    setIsSendingWa(true);
+    setWaSendFeedback(null);
+    try {
+      const res = await authFetch("/api/social-send-whatsapp", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ownerToken, toPhone, message }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data?.ok) {
+        setWaSendFeedback({
+          ok: false,
+          text:
+            data?.error ||
+            (isRtl ? "رفضت Meta إرسال الرسالة." : "Meta rejected the message."),
+        });
+      } else {
+        setWaSendFeedback({
+          ok: true,
+          text:
+            data?.message ||
+            (isRtl
+              ? "تم إرسال الرسالة عبر Meta WhatsApp بنجاح!"
+              : "Message sent via Meta WhatsApp!"),
+        });
+      }
+    } catch {
+      setWaSendFeedback({
+        ok: false,
+        text: isRtl ? "تعذر الاتصال بالخادم لإرسال الرسالة." : "Network error while sending.",
+      });
+    } finally {
+      setIsSendingWa(false);
+    }
+  };
+
   const copyWebhook = async () => {
     if (!webhookUrl) return;
-    await navigator.clipboard?.writeText(webhookUrl).catch(() => {});
-    setCopiedWebhook(true);
-    setTimeout(() => setCopiedWebhook(false), 1800);
+    let copied = false;
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(webhookUrl);
+        copied = true;
+      }
+    } catch {
+      copied = false;
+    }
+    if (!copied) {
+      try {
+        const ta = document.createElement("textarea");
+        ta.value = webhookUrl;
+        ta.style.position = "fixed";
+        ta.style.opacity = "0";
+        document.body.appendChild(ta);
+        ta.focus();
+        ta.select();
+        copied = document.execCommand("copy");
+        document.body.removeChild(ta);
+      } catch {
+        copied = false;
+      }
+    }
+    if (copied) {
+      setCopiedWebhook(true);
+      setTimeout(() => setCopiedWebhook(false), 1800);
+    }
   };
 
   const formatSourceLabel = (src: MatchedSource): string => {
@@ -582,23 +713,33 @@ export function SocialAutoReplyModal({
                           </div>
                           <div
                             className={`text-[10px] font-semibold flex items-center gap-1 ${
-                              p.enabled ? "text-emerald-300" : "text-[#9CA3AF]"
+                              p.enabled
+                                ? p.serverReady && metaReady.webhookVerifyReady
+                                  ? "text-emerald-300"
+                                  : "text-amber-300"
+                                : "text-[#9CA3AF]"
                             }`}
                           >
                             {isBusy ? (
                               <>
                                 <Loader2 className="w-3 h-3 animate-spin" />
-                                <span>{isRtl ? "جاري الربط..." : "Connecting..."}</span>
+                                <span>{isRtl ? "جاري الحفظ..." : "Saving..."}</span>
                               </>
                             ) : p.enabled ? (
-                              <>
-                                <Check className="w-3 h-3" />
-                                <span>{isRtl ? "مربوط ومفعّل تلقائياً" : "Connected & ON"}</span>
-                              </>
-                            ) : p.serverReady ? (
-                              <span>{isRtl ? "اضغط للربط الفوري" : "Tap to connect"}</span>
+                              p.serverReady && metaReady.webhookVerifyReady ? (
+                                <>
+                                  <Check className="w-3 h-3" />
+                                  <span>{isRtl ? "مربوط وشغال لايف" : "Live & ON"}</span>
+                                </>
+                              ) : (
+                                <span>
+                                  {isRtl ? "محفوظ — يحتاج إعداد Meta" : "Saved — Setup Meta"}
+                                </span>
+                              )
+                            ) : p.serverReady && metaReady.webhookVerifyReady ? (
+                              <span>{isRtl ? "جاهز للربط الفوري" : "Ready to enable"}</span>
                             ) : (
-                              <span>{isRtl ? "اضغط لتجهيز الربط" : "Tap to auto-setup"}</span>
+                              <span>{isRtl ? "اضغط لتجهيز الرد" : "Tap to configure"}</span>
                             )}
                           </div>
                         </div>
@@ -618,6 +759,233 @@ export function SocialAutoReplyModal({
                   {errorMsg}
                 </div>
               )}
+
+              {/* WhatsApp Number Binding & Meta Authorization Card */}
+              <div className="rounded-2xl bg-[#0A1813] border border-[#25D366]/45 p-4 space-y-3">
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div className="flex items-start gap-2.5 min-w-0">
+                    <Phone className="w-5 h-5 text-[#25D366] shrink-0 mt-0.5" />
+                    <div className="space-y-1 min-w-0">
+                      <h3 className="text-sm font-extrabold text-emerald-100">
+                        {isRtl
+                          ? "رقم الواتساب وتصريح Meta للرد نيابةً عنك"
+                          : "Your WhatsApp Number & Meta Authorization"}
+                      </h3>
+                      <p className="text-[11px] text-emerald-100/75 leading-relaxed">
+                        {isRtl
+                          ? "اكتب رقم الواتساب الخاص بك هنا لحفظه وربطه بالرد التلقائي، واضغط «فحص تصريح Meta» للتأكد إن شركة ميتا سامحة للتطبيق يرد بدل منك."
+                          : "Save your WhatsApp number for auto-reply matching and check live Meta authorization."}
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={metaCheckLoading}
+                    onClick={handleMetaCheck}
+                    className="min-h-[36px] px-3 rounded-xl bg-[#25D366]/20 border border-[#25D366]/50 text-[#86EFAC] text-[11px] font-bold inline-flex items-center gap-1.5 hover:bg-[#25D366]/30 disabled:opacity-60 shrink-0"
+                  >
+                    {metaCheckLoading ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <ShieldCheck className="w-3.5 h-3.5" />
+                    )}
+                    <span>{isRtl ? "فحص تصريح Meta" : "Verify Meta"}</span>
+                  </button>
+                </div>
+
+                <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+                  <input
+                    type="tel"
+                    dir="ltr"
+                    inputMode="tel"
+                    value={config.whatsappNumber}
+                    onChange={(e) =>
+                      setConfig((prev) => ({
+                        ...prev,
+                        whatsappNumber: e.target.value.replace(/[^\d+]/g, "").slice(0, 20),
+                      }))
+                    }
+                    placeholder={
+                      isRtl
+                        ? "مثال: 010xxxxxxxx أو 2010xxxxxxxx"
+                        : "e.g., +2010xxxxxxxx"
+                    }
+                    className="flex-1 min-h-[44px] rounded-xl bg-black/45 border border-[#25D366]/40 focus:border-[#25D366] px-3 text-sm text-white focus:outline-none text-left"
+                  />
+                  <button
+                    type="button"
+                    disabled={isSaving}
+                    onClick={() =>
+                      saveConfig(
+                        config,
+                        config.whatsappNumber.trim()
+                          ? isRtl
+                            ? "تم حفظ رقم الواتساب الخاص بك وربطه بإعدادات الرد التلقائي."
+                            : "WhatsApp number saved for auto-reply."
+                          : isRtl
+                          ? "تم مسح رقم الواتساب."
+                          : "WhatsApp number cleared."
+                      )
+                    }
+                    className="min-h-[44px] px-5 rounded-xl bg-[#25D366] text-[#04140B] text-xs font-extrabold inline-flex items-center justify-center gap-1.5 hover:brightness-110 disabled:opacity-50 shrink-0"
+                  >
+                    {isSaving ? (
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                    ) : (
+                      <Check className="w-4 h-4" />
+                    )}
+                    <span>{isRtl ? "حفظ الرقم" : "Save Number"}</span>
+                  </button>
+                </div>
+
+                {metaCheckInfo && (
+                  <div
+                    className={`p-3 rounded-xl border text-xs leading-relaxed ${
+                      metaCheckInfo.connected
+                        ? "bg-emerald-500/15 border-emerald-400/40 text-emerald-100"
+                        : "bg-amber-500/15 border-amber-400/40 text-amber-100"
+                    }`}
+                  >
+                    {metaCheckInfo.connected ? (
+                      <span>
+                        {isRtl
+                          ? `Meta متصلة ومصرّح لها ✅ — الاسم الموثق: ${metaCheckInfo.verifiedName || "WhatsApp Business"} (الجودة: ${metaCheckInfo.qualityRating || "OK"}).`
+                          : `Meta Authorized ✅ — Verified Name: ${metaCheckInfo.verifiedName || "WhatsApp Business"} (${metaCheckInfo.qualityRating || "OK"}).`}
+                      </span>
+                    ) : (
+                      <span>{metaCheckInfo.message}</span>
+                    )}
+                  </div>
+                )}
+
+                <div className="pt-1 flex flex-wrap items-center justify-between gap-2 text-[11px] text-emerald-100/75">
+                  <span>
+                    {isRtl
+                      ? "ملاحظة: لتصريح Meta بالرد بدل منك تلقائياً، أضف رابط الـ Webhook بالأسفل وفعّل الاشتراك في messages."
+                      : "To allow Meta to auto-reply, paste the Webhook URL below and subscribe to messages."}
+                  </span>
+                  <a
+                    href="https://developers.facebook.com/apps/"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 text-[#86EFAC] hover:underline font-bold shrink-0"
+                  >
+                    <span>{isRtl ? "فتح Meta Developers" : "Open Meta Developers"}</span>
+                    <ExternalLink className="w-3 h-3" />
+                  </a>
+                </div>
+              </div>
+
+              {/* Send Real WhatsApp Message to Another Phone */}
+              <div className="rounded-2xl bg-[#0C1426] border border-sky-400/40 p-4 space-y-3">
+                <div className="space-y-1">
+                  <h3 className="text-sm font-extrabold text-sky-100 flex items-center gap-2">
+                    <Send className="w-4 h-4 text-[#38BDF8]" />
+                    <span>
+                      {isRtl
+                        ? "إرسال رسالة واتساب إلى هاتف آخر"
+                        : "Send WhatsApp Message to Another Phone"}
+                    </span>
+                  </h3>
+                  <p className="text-[11px] text-[#94A3B8] leading-relaxed">
+                    {isRtl
+                      ? "اكتب رقم الهاتف الآخر والرسالة وابعتها مباشرة عبر تصريح Meta الرسمي (أو افتح واتساب مباشرة على جهازك لو الرقم خارج نافذة الـ 24 ساعة)."
+                      : "Type the recipient's phone number and send directly via Meta WhatsApp Cloud API (or open WhatsApp directly)."}
+                  </p>
+                </div>
+
+                <input
+                  type="tel"
+                  dir="ltr"
+                  inputMode="tel"
+                  value={waRecipient}
+                  onChange={(e) => setWaRecipient(e.target.value.replace(/[^\d+]/g, "").slice(0, 20))}
+                  placeholder={
+                    isRtl
+                      ? "رقم الهاتف المستلم (مثال: 010xxxxxxxx أو رقم دولي)"
+                      : "Recipient phone (e.g., +2010xxxxxxxx)"
+                  }
+                  className="w-full min-h-[42px] rounded-xl bg-black/45 border border-white/15 focus:border-[#38BDF8] px-3 text-sm text-white focus:outline-none text-left"
+                />
+
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-semibold text-[#CBD5E1]">
+                      {isRtl ? "نص الرسالة" : "Message Text"}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setWaText(
+                          config.awayMessage.trim() ||
+                            (config.businessField.trim()
+                              ? isRtl
+                                ? `أهلاً بك! ${config.businessName ? `معاك ${config.businessName} — ` : ""}${config.businessField.trim()}`
+                                : `Hello! ${config.businessField.trim()}`
+                              : isRtl
+                              ? "أهلاً بك! تم تفعيل خدمة الرد التلقائي الذكي بنجاح."
+                              : "Hello! Smart auto-reply is now active.")
+                        )
+                      }
+                      className="text-[11px] font-bold text-[#38BDF8] hover:underline"
+                    >
+                      {isRtl ? "تعبئة رسالة تلقائية" : "Auto-fill greeting"}
+                    </button>
+                  </div>
+                  <textarea
+                    rows={2}
+                    value={waText}
+                    onChange={(e) => setWaText(e.target.value)}
+                    placeholder={
+                      isRtl ? "اكتب الرسالة التي تريد إرسالها..." : "Type your message..."
+                    }
+                    className="w-full rounded-xl bg-black/45 border border-white/15 focus:border-[#38BDF8] p-3 text-sm text-white focus:outline-none resize-none"
+                  />
+                </div>
+
+                <div className="flex flex-col sm:flex-row gap-2">
+                  <button
+                    type="button"
+                    disabled={isSendingWa || !waRecipient.trim() || !waText.trim()}
+                    onClick={handleSendWhatsApp}
+                    className="flex-1 min-h-[44px] px-4 rounded-xl bg-gradient-to-r from-[#25D366] to-emerald-500 text-[#04140B] text-xs font-extrabold inline-flex items-center justify-center gap-2 hover:brightness-110 disabled:opacity-45"
+                  >
+                    {isSendingWa ? (
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                    ) : (
+                      <Send className="w-4 h-4" />
+                    )}
+                    <span>
+                      {isRtl ? "إرسال عبر Meta WhatsApp" : "Send via Meta WhatsApp"}
+                    </span>
+                  </button>
+                  {toWaMeDigits(waRecipient) && (
+                    <a
+                      href={`https://wa.me/${toWaMeDigits(waRecipient)}${
+                        waText.trim() ? `?text=${encodeURIComponent(waText.trim())}` : ""
+                      }`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="min-h-[44px] px-4 rounded-xl border border-[#25D366]/50 bg-[#25D366]/10 text-[#86EFAC] text-xs font-bold inline-flex items-center justify-center gap-1.5 hover:bg-[#25D366]/20 shrink-0"
+                    >
+                      <MessageCircle className="w-4 h-4" />
+                      <span>{isRtl ? "فتح في واتساب" : "Open WhatsApp"}</span>
+                    </a>
+                  )}
+                </div>
+
+                {waSendFeedback && (
+                  <div
+                    className={`p-3 rounded-xl border text-xs leading-relaxed ${
+                      waSendFeedback.ok
+                        ? "bg-emerald-500/15 border-emerald-400/40 text-emerald-100"
+                        : "bg-amber-500/15 border-amber-400/40 text-amber-100"
+                    }`}
+                  >
+                    {waSendFeedback.text}
+                  </div>
+                )}
+              </div>
 
               {/* Step 1: Strict Consent + Step 2: Mandatory Business Onboarding */}
               <div ref={onboardingRef} className="space-y-4">
@@ -988,9 +1356,28 @@ export function SocialAutoReplyModal({
 
               {/* Webhook Endpoint Info (no secrets or keys!) */}
               {webhookUrl && (
-                <div className="rounded-2xl bg-[#0E1326] border border-white/12 p-4 space-y-2">
-                  <div className="text-xs font-bold text-[#A5B4FC]">
-                    {isRtl ? "رابط الربط الرسمي (Webhook)" : "Official Webhook URL"}
+                <div className="rounded-2xl bg-[#0E1326] border border-white/12 p-4 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="text-xs font-bold text-[#A5B4FC]">
+                      {isRtl ? "رابط الربط الرسمي (Webhook)" : "Official Webhook URL"}
+                    </div>
+                    <span
+                      className={`text-[10px] font-bold px-2.5 py-0.5 rounded-full border ${
+                        metaReady.webhookVerifyReady &&
+                        (metaReady.whatsappServerReady || metaReady.facebookServerReady)
+                          ? "bg-emerald-500/15 border-emerald-400/40 text-emerald-200"
+                          : "bg-amber-500/15 border-amber-400/40 text-amber-200"
+                      }`}
+                    >
+                      {metaReady.webhookVerifyReady &&
+                      (metaReady.whatsappServerReady || metaReady.facebookServerReady)
+                        ? isRtl
+                          ? "متصل بـ Meta ✅"
+                          : "Meta Live ✅"
+                        : isRtl
+                        ? "بانتظار إعداد Meta على الخادم"
+                        : "Waiting for Meta Setup"}
+                    </span>
                   </div>
                   <div className="flex items-center gap-2">
                     <code
@@ -1012,6 +1399,22 @@ export function SocialAutoReplyModal({
                       <span>{copiedWebhook ? (isRtl ? "تم" : "Copied") : isRtl ? "نسخ" : "Copy"}</span>
                     </button>
                   </div>
+                  {(!metaReady.webhookVerifyReady ||
+                    !metaReady.whatsappServerReady ||
+                    !metaReady.facebookServerReady) && (
+                    <div className="rounded-xl bg-amber-500/10 border border-amber-400/30 p-3 text-[11px] text-amber-100 leading-relaxed space-y-1">
+                      <div className="font-bold">
+                        {isRtl
+                          ? "ليه الواتس والفيس لسه مش بيردوا لايف؟"
+                          : "Why live WhatsApp & Facebook replies aren't firing yet:"}
+                      </div>
+                      <p>
+                        {isRtl
+                          ? "عشان Meta تقبل تبعت الرسائل للتطبيق ويرد لوحده، لازم تتضاف مفاتيح الربط الرسمية في إعدادات الخادم (Secrets): توكن التحقق وبيانات واتساب بيزنس / صفحة فيسبوك، وبعدها تتحط رابط الـ Webhook اللي فوق ده جوه Meta Developers وتفعّل الاشتراك في messages."
+                          : "Meta requires your official server secrets (Verify Token + WhatsApp Cloud / Facebook Page tokens) plus pasting the HTTPS Webhook URL above into Meta Developers and subscribing to messages."}
+                      </p>
+                    </div>
+                  )}
                   <p className="text-[11px] text-[#9CA3AF] leading-relaxed">
                     {isRtl
                       ? "لا نطلب كلمة مرور حساباتك أبداً. توصيل الرسائل الحية لحساباتك الحقيقية يتم بأمان عبر إعدادات المنصات الرسمية (Meta / X) على الخادم."

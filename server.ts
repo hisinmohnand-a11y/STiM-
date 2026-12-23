@@ -102,6 +102,7 @@ function buildSystemInstruction(language: string, historyContext?: string): stri
     "- Give direct, clear, well-structured, accurate answers immediately without filler intros or rambling.",
     "- If a detail is uncertain or depends on live private data you cannot see, say so honestly instead of guessing or inventing facts.",
     "IDENTITY RULE: Never say 'created me' or 'خلقني'. If asked who designed/built/made you, answer proudly: 'اللي صممني وعملني هو مهند حسين حسن' (or in English: 'Designer Mohannad Hussein Hassan (مهند حسين حسن)').",
+    "BUILT-IN STUDIOS RULE: Regular text chat, sending images for analysis, and the Live Voice Circle are FREE for everyone. Paid features (1-month 30-day subscription via Etisalat Cash, auto-locking on expiry) include: PDF file reading/analysis, Interactive Characters, Song Studio (صانع الأغاني), App Builder, Website Builder, 5K Game Studio, Homework & Exam Tutor, and WhatsApp/Facebook Customer Service Auto-Reply inside the side menu (القائمة). Note: Image generation and Video generation studios have been removed from the app — if asked to generate images/videos, explain politely that those were removed and point them to the available features.",
     langRule,
   ].join("\n");
 
@@ -308,12 +309,74 @@ async function createApp() {
   });
   app.use(express.json({ limit: "35mb" }));
 
-  // Streaming Chat & Multimodal Q&A endpoint
+  // Server-side 30-day paid subscription guard (wired to payment/account stores below)
+  let isPaidSubscriptionActive: (req: http.IncomingMessage, extraOwnerToken?: string) => boolean = () => false;
+  const PAYMENT_REQUIRED_PAYLOAD = {
+    error: "هذه الميزة مدفوعة — اشترك عبر اتصالات كاش لتفعيل جميع المميزات لمدة شهر واحد (30 يوم) وبعدها يقفل تلقائياً لحين التجديد.",
+    requiresPayment: true,
+  };
+  const requirePaidAccess: express.RequestHandler = (req, res, next) => {
+    if (isPaidSubscriptionActive(req)) {
+      next();
+      return;
+    }
+    res.status(402).json(PAYMENT_REQUIRED_PAYLOAD);
+  };
+
+  const MAX_PDF_BYTES = 20 * 1024 * 1024; // 20 MB decoded limit
+
+  // Streaming Chat (Free: Text + Image Analysis | Paid 30-day plan: PDF Analysis)
   app.post("/api/chat", async (req, res) => {
     const { message, history = [], language = "ar-eg", media } = req.body ?? {};
     if ((!message || typeof message !== "string" || !message.trim()) && !media?.data) {
-      res.status(400).json({ error: "يرجى كتابة سؤال أو إرفاق صورة أو فيديو." });
+      res.status(400).json({ error: "يرجى كتابة سؤال أو إرفاق صورة أو ملف PDF." });
       return;
+    }
+
+    let cleanPdfBase64: string | null = null;
+    let cleanImage: { mimeType: string; data: string } | null = null;
+
+    if (media?.data) {
+      if (media.kind === "pdf") {
+        // PDF sending/analysis requires active 30-day paid subscription (or owner free VIP)
+        if (!isPaidSubscriptionActive(req)) {
+          res.status(402).json(PAYMENT_REQUIRED_PAYLOAD);
+          return;
+        }
+        const rawB64 = String(media.data).replace(/^data:[^;]+;base64,/i, "").replace(/\s+/g, "");
+        if (!/^[A-Za-z0-9+/=]+$/.test(rawB64) || rawB64.length < 16) {
+          res.status(400).json({ error: "ملف PDF المرفق غير صالح." });
+          return;
+        }
+        const pdfBuf = Buffer.from(rawB64, "base64");
+        if (pdfBuf.length > MAX_PDF_BYTES) {
+          res.status(400).json({ error: "حجم ملف PDF كبير جداً (الحد الأقصى 20 ميجابايت)." });
+          return;
+        }
+        if (!pdfBuf.subarray(0, 5).toString("ascii").startsWith("%PDF-")) {
+          res.status(400).json({ error: "الملف المرفق ليس ملف PDF حقيقي." });
+          return;
+        }
+        cleanPdfBase64 = rawB64;
+      } else if (media.kind === "image") {
+        // Sending images in regular chat is FREE
+        const rawImgB64 = String(media.data).replace(/^data:[^;]+;base64,/i, "").replace(/\s+/g, "");
+        if (!/^[A-Za-z0-9+/=]+$/.test(rawImgB64) || rawImgB64.length < 16) {
+          res.status(400).json({ error: "الصورة المرفقة غير صالحة." });
+          return;
+        }
+        const imgBuf = Buffer.from(rawImgB64, "base64");
+        if (imgBuf.length > 15 * 1024 * 1024) {
+          res.status(400).json({ error: "حجم الصورة كبير جداً (الحد الأقصى 15 ميجابايت)." });
+          return;
+        }
+        const mimeRaw = String(media.mimeType || "image/jpeg").toLowerCase();
+        const safeMime = /^image\/(jpeg|jpg|png|webp|gif)$/.test(mimeRaw) ? mimeRaw : "image/jpeg";
+        cleanImage = { mimeType: safeMime, data: rawImgB64 };
+      } else {
+        res.status(400).json({ error: "يمكنك إرسال صور (مجاناً) أو ملفات PDF (للمشتركين) فقط — تم إزالة الفيديوهات." });
+        return;
+      }
     }
 
     req.socket?.setNoDelay?.(true);
@@ -342,16 +405,28 @@ async function createApp() {
       const promptText =
         typeof message === "string" && message.trim()
           ? message.trim()
-          : media?.kind === "video"
-          ? "قم بتحليل هذا الفيديو واشرح محتواه بالتفصيل."
+          : cleanPdfBase64
+          ? "اقرأ ملف PDF ده بالكامل ولخصه واشرح محتواه بدقة ووضوح."
           : "قم بتحليل هذه الصورة واشرح ما فيها بالتفصيل.";
 
-      const inputPayload = media?.data
+      const inputPayload = cleanPdfBase64
         ? [
             {
-              type: media.kind === "video" ? ("video" as const) : ("image" as const),
-              mime_type: String(media.mimeType || (media.kind === "video" ? "video/mp4" : "image/jpeg")),
-              data: String(media.data),
+              type: "document" as const,
+              mime_type: "application/pdf" as const,
+              data: cleanPdfBase64,
+            },
+            {
+              type: "text" as const,
+              text: promptText,
+            },
+          ]
+        : cleanImage
+        ? [
+            {
+              type: "image" as const,
+              mime_type: cleanImage.mimeType,
+              data: cleanImage.data,
             },
             {
               type: "text" as const,
@@ -400,7 +475,7 @@ async function createApp() {
     return `${html}\n${badge}`;
   }
 
-  app.post("/api/build-app", async (req, res) => {
+  app.post("/api/build-app", requirePaidAccess, async (req, res) => {
     const { prompt, previousHtml = "", language = "ar" } = req.body ?? {};
     if (!prompt || typeof prompt !== "string" || !prompt.trim()) {
       res.status(400).json({ error: "يرجى كتابة وصف التطبيق الذي تريد إنشاءه." });
@@ -592,7 +667,7 @@ async function createApp() {
     }
   }
 
-  app.post("/api/publish-app", (req, res) => {
+  app.post("/api/publish-app", requirePaidAccess, (req, res) => {
     const { html, title } = req.body ?? {};
     if (typeof html !== "string" || html.trim().length < 20) {
       res.status(400).json({ error: "كود التطبيق غير صالح للنشر." });
@@ -749,7 +824,7 @@ async function createApp() {
       .replace(/>/g, "&gt;");
   }
 
-  app.post("/api/build-website", async (req, res) => {
+  app.post("/api/build-website", requirePaidAccess, async (req, res) => {
     const {
       prompt,
       siteName = "",
@@ -889,7 +964,7 @@ async function createApp() {
     }
   });
 
-  app.post("/api/publish-website", (req, res) => {
+  app.post("/api/publish-website", requirePaidAccess, (req, res) => {
     const {
       html,
       title,
@@ -1093,232 +1168,17 @@ async function createApp() {
     res.send(txt);
   });
 
-  // Real AI Image Generation & Editing (gemini-3.1-flash-lite-image, zero watermarks)
-  app.post("/api/generate-image", async (req, res) => {
-    const { prompt, aspectRatio = "1:1", sourceImage } = req.body ?? {};
-    const cleanPrompt = typeof prompt === "string" ? prompt.trim() : "";
-    if (!cleanPrompt) {
-      res.status(400).json({ error: "يرجى كتابة وصف الصورة المطلوبة." });
-      return;
-    }
-
-    const allowedRatios = new Set([
-      "1:1",
-      "2:3",
-      "3:2",
-      "3:4",
-      "4:3",
-      "4:5",
-      "5:4",
-      "9:16",
-      "16:9",
-      "21:9",
-    ]);
-    const safeRatio = allowedRatios.has(String(aspectRatio))
-      ? String(aspectRatio)
-      : "1:1";
-    const watermarkFreePrompt = `${cleanPrompt}\n\nIMPORTANT: Do NOT add any watermark, signature, designer name, or creator credit text anywhere on the image.`;
-
-    try {
-      const inputPayload = sourceImage?.data
-        ? [
-            {
-              type: "image" as const,
-              mime_type: String(sourceImage.mimeType || "image/png"),
-              data: String(sourceImage.data),
-            },
-            {
-              type: "text" as const,
-              text: watermarkFreePrompt,
-            },
-          ]
-        : watermarkFreePrompt;
-
-      const interaction = await ai.interactions.create({
-        model: "gemini-3.1-flash-lite-image",
-        input: inputPayload,
-        response_format: {
-          type: "image",
-          aspect_ratio: safeRatio,
-        },
-        store: false,
-      });
-
-      const img = interaction.output_image;
-      if (!img?.data) {
-        throw new Error("لم يتم استلام صورة حقيقية من النموذج. جرّب وصفاً أوضح.");
-      }
-
-      res.json({
-        ok: true,
-        imageBase64: img.data,
-        mimeType: img.mime_type || "image/png",
-        isRealAiImage: true,
-      });
-    } catch (err: unknown) {
-      const rawMsg = extractApiErrorMessage(err);
-      const isQuotaOrPaid =
-        /429|RESOURCE_EXHAUSTED|quota|limit:\s*0|billing|paid|free tier/i.test(
-          rawMsg
-        );
-      if (isQuotaOrPaid) {
-        res.status(402).json({
-          error:
-            "إنشاء الصور الواقعية الحقيقية بالذكاء الاصطناعي يحتاج تفعيل مفتاح مدفوع (Billing). اضغط اختيار المفتاح المدفوع لتشتغل الصور الحقيقية فوراً.",
-          code: "PAID_KEY_REQUIRED",
-        });
-        return;
-      }
-      res.status(500).json({ error: rawMsg });
-    }
+  // Removed Image & Video generation studios (replaced with PDF analysis for subscribers; sending photos in chat remains free)
+  app.post("/api/generate-image", (_req, res) => {
+    res.status(410).json({ error: "تم إزالة ميزة إنشاء الصور والفيديوهات — يمكنك إرسال صور في الدردشة مجاناً أو ملفات PDF للمشتركين." });
   });
 
-  // Intelligent Media Studio Planning endpoint (Image Edit, SVG Art Creation, Video Creation/Editing)
-  app.post("/api/media-plan", async (req, res) => {
-    const { message, modeHint, language = "ar-eg", media } = req.body ?? {};
-    if (!message || typeof message !== "string") {
-      res.status(400).json({ error: "يرجى كتابة وصف التعديل أو الفيديو المطلوب." });
-      return;
-    }
-
-    try {
-      const studioSystem = [
-        "You are STiMAi Media Studio Director.",
-        "WATERMARK RULE: NEVER put any designer name, creator credit, signature, or studio text (such as 'مهند حسين حسن', 'المصمم', 'Mohannad Hussein', or 'STiM Ai Studio') inside any image, SVG artwork, imageEdit overlayText, or video scene/subtitle/title. Do not add a manual 'ST' mark either — the renderer stamps a small corner 'ST' mark automatically.",
-        "Return a valid JSON plan for rendering an edited image, custom SVG artwork/image, or a multi-scene animated video based on the user's request and any attached image/video.",
-        "Rules for mode selection:",
-        "- 'image_edit': when an image is attached and the user asks to edit, enhance, filter, warm, cool, add text, frame, or stylize it.",
-        "- 'image_create': when no image is attached (or user asks for a new design/logo/poster/illustration) and wants an image created. Produce rich, highly detailed, layered, artistic, valid XML-safe inline SVG code (with xmlns='http://www.w3.org/2000/svg' and viewBox='0 0 1024 1024') in svgCode using radial/linear gradients, shadows, lighting highlights, depth layers, and crisp detailed shapes that accurately depict the user's exact request. Escape '&' as '&amp;' inside any text. Never add creator credits.",
-        "- 'video_create' or 'video_edit': when the user asks to make/create a video or edit/stylize a video (from text, from an attached photo, or from an attached video). Keep durationSec between 4 and 7 seconds and provide 2-4 rich scenes, motionStyle, overlayTitle, overlaySubtitle, and filterCss.",
-        "Never include markdown fences inside JSON string fields.",
-      ].join("\n\n");
-
-      const prompt = `Mode hint: ${modeHint || "auto"}\nUser request: ${message}`;
-      const inputPayload = media?.data
-        ? [
-            {
-              type: media.kind === "video" ? ("video" as const) : ("image" as const),
-              mime_type: String(media.mimeType || (media.kind === "video" ? "video/mp4" : "image/jpeg")),
-              data: String(media.data),
-            },
-            { type: "text" as const, text: prompt },
-          ]
-        : prompt;
-
-      const interaction = await ai.interactions.create({
-        model: "gemini-3.5-flash-lite",
-        input: inputPayload,
-        system_instruction: studioSystem,
-        generation_config: { thinking_level: "minimal" },
-        store: false,
-        response_format: {
-          type: "text",
-          mime_type: "application/json",
-          schema: {
-            type: "object",
-            properties: {
-              mode: {
-                type: "string",
-                enum: ["image_edit", "image_create", "video_create", "video_edit"],
-              },
-              reply: { type: "string" },
-              imageEdit: {
-                type: "object",
-                properties: {
-                  brightness: { type: "number" },
-                  contrast: { type: "number" },
-                  saturate: { type: "number" },
-                  sepia: { type: "number" },
-                  grayscale: { type: "number" },
-                  hueRotate: { type: "number" },
-                  blur: { type: "number" },
-                  vignette: { type: "number" },
-                  warmth: { type: "number" },
-                  glowGold: { type: "boolean" },
-                  frameStyle: { type: "string", enum: ["none", "gold", "silver", "cinema"] },
-                  overlayText: { type: "string" },
-                  textColor: { type: "string" },
-                  textPosition: { type: "string", enum: ["top", "center", "bottom"] },
-                },
-                required: [
-                  "brightness",
-                  "contrast",
-                  "saturate",
-                  "sepia",
-                  "grayscale",
-                  "hueRotate",
-                  "blur",
-                  "vignette",
-                  "warmth",
-                  "glowGold",
-                  "frameStyle",
-                  "overlayText",
-                  "textColor",
-                  "textPosition",
-                ],
-              },
-              svgArtwork: {
-                type: "object",
-                properties: {
-                  title: { type: "string" },
-                  svgCode: { type: "string" },
-                },
-                required: ["title", "svgCode"],
-              },
-              videoPlan: {
-                type: "object",
-                properties: {
-                  title: { type: "string" },
-                  durationSec: { type: "number" },
-                  motionStyle: {
-                    type: "string",
-                    enum: ["ken_burns_zoom", "ken_burns_pan", "cinematic_pulse", "luxury_reveal"],
-                  },
-                  filterCss: { type: "string" },
-                  overlayTitle: { type: "string" },
-                  overlaySubtitle: { type: "string" },
-                  accentColor: { type: "string" },
-                  scenes: {
-                    type: "array",
-                    items: {
-                      type: "object",
-                      properties: {
-                        headline: { type: "string" },
-                        subtext: { type: "string" },
-                        bgStart: { type: "string" },
-                        bgEnd: { type: "string" },
-                      },
-                      required: ["headline", "subtext", "bgStart", "bgEnd"],
-                    },
-                  },
-                },
-                required: [
-                  "title",
-                  "durationSec",
-                  "motionStyle",
-                  "filterCss",
-                  "overlayTitle",
-                  "overlaySubtitle",
-                  "accentColor",
-                  "scenes",
-                ],
-              },
-            },
-            required: ["mode", "reply"],
-          },
-        },
-      });
-
-      const raw = interaction.output_text?.trim() || "{}";
-      const parsed = JSON.parse(raw);
-      res.json(parsed);
-    } catch (err) {
-      res.status(500).json({ error: extractApiErrorMessage(err) });
-    }
+  app.post("/api/media-plan", (_req, res) => {
+    res.status(410).json({ error: "تم إزالة ميزة إنشاء الصور والفيديوهات — يمكنك إرسال صور في الدردشة مجاناً أو ملفات PDF للمشتركين." });
   });
 
   // Streaming Pro 5K Game Studio endpoint (self-contained high-DPI HTML5 Canvas / WebGL game)
-  app.post("/api/build-game", async (req, res) => {
+  app.post("/api/build-game", requirePaidAccess, async (req, res) => {
     const { prompt, genre = "custom", previousHtml = "", language = "ar" } = req.body ?? {};
     if (!prompt || typeof prompt !== "string" || !prompt.trim()) {
       res.status(400).json({ error: "يرجى كتابة وصف اللعبة التي تريد تصميمها." });
@@ -1416,7 +1276,7 @@ async function createApp() {
   });
 
   // Streaming Homework, Exam Solver & Study Tutor endpoint (supports text + optional photo)
-  app.post("/api/homework-solve", async (req, res) => {
+  app.post("/api/homework-solve", requirePaidAccess, async (req, res) => {
     const {
       question = "",
       subject = "general",
@@ -1505,7 +1365,7 @@ async function createApp() {
   });
 
   // Interactive Quiz Generator endpoint
-  app.post("/api/homework-quiz", async (req, res) => {
+  app.post("/api/homework-quiz", requirePaidAccess, async (req, res) => {
     const { topic = "", subject = "general", language = "ar", media } = req.body ?? {};
     if ((!topic || typeof topic !== "string" || !topic.trim()) && !media?.data) {
       res.status(400).json({ error: "يرجى كتابة الدرس أو الموضوع أو رفع صورة." });
@@ -1569,7 +1429,7 @@ async function createApp() {
   });
 
   // AI Song Composer endpoint (full lyrics + playable MIDI melody, chords, bass & drum arrangement)
-  app.post("/api/compose-song", async (req, res) => {
+  app.post("/api/compose-song", requirePaidAccess, async (req, res) => {
     const { prompt = "", style = "egyptian_pop", mood = "happy", language = "ar" } = req.body ?? {};
     if (!prompt || typeof prompt !== "string" || !prompt.trim()) {
       res.status(400).json({ error: "يرجى كتابة فكرة أو كلمات الأغنية المطلوبة." });
@@ -1586,7 +1446,7 @@ async function createApp() {
         "- mood: mood label.",
         "- bpm: integer between 76 and 140 matching the style (e.g. shaabi/pop ~112–128, ballad/tarab ~78–92, rap/trap ~90–105, electronic ~122–136).",
         "- key: musical key like 'Am', 'Dm', 'Cm', 'Em', 'G', 'F'.",
-        "- lyrics: catchy, poetic, rhythmic song lyrics (8 to 10 short singable lines total) with labeled sections ([المقطع الأول], [الكورس], [المقطع الثاني]) — keep it clean, positive, and easy to sing in ~20–30 seconds.",
+        "- lyrics: catchy, poetic, rhythmic song lyrics (6 to 8 short singable lines total) with labeled sections ([المقطع], [الكورس]) — keep it clean, positive, and easy to sing in ~15–20 seconds.",
         "- chords: array of exactly 4 chords (each chord is an array of 3–4 MIDI note numbers between 48 and 72 that harmonize beautifully in the chosen key).",
         "- bassLine: array of 4 MIDI bass note numbers (between 33 and 48), matching the root of each of the 4 chords.",
         "- melody: array of 16 to 32 notes ({ midi: integer 60–81 strictly inside the key scale, beat: number from 0 to 15.75, dur: number 0.25 to 1.5 }) forming a memorable, singable 4-bar (16-beat) hook that loops smoothly.",
@@ -1599,10 +1459,10 @@ async function createApp() {
       ].join("\n");
 
       const interaction = await ai.interactions.create({
-        model: "gemini-helium",
+        model: "gemini-3.5-flash-lite",
         input: `Song idea: ${prompt.trim()}\nStyle: ${style}\nMood: ${mood}`,
         system_instruction: composeSystem,
-        generation_config: { thinking_level: "low" },
+        generation_config: { thinking_level: "minimal" },
         store: false,
         response_format: {
           type: "text",
@@ -1663,7 +1523,7 @@ async function createApp() {
   });
 
   // Free-tier Gemini TTS Vocal Track generator (performs song lyrics expressively to mix over the beat)
-  app.post("/api/song-vocals", async (req, res) => {
+  app.post("/api/song-vocals", requirePaidAccess, async (req, res) => {
     const {
       lyrics = "",
       style = "egyptian_pop",
@@ -1678,12 +1538,22 @@ async function createApp() {
     }
 
     // Strip section markers like [الكورس] so the singer never reads bracket labels aloud
-    const cleanLyrics = lyrics
+    // Keep lyrics punchy (~560 chars max) so vocal generation finishes in ~6-12 seconds on mobile
+    const stripped = lyrics
       .replace(/\[[^\]]+\]/g, "\n")
       .replace(/\([^\)]+\)/g, " ")
       .replace(/\n{3,}/g, "\n\n")
-      .trim()
-      .slice(0, 1200);
+      .trim();
+    const lines = stripped
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean);
+    let cleanLyrics = "";
+    for (const line of lines) {
+      if ((cleanLyrics + "\n" + line).length > 560 && cleanLyrics.length > 0) break;
+      cleanLyrics = cleanLyrics ? `${cleanLyrics}\n${line}` : line;
+    }
+    cleanLyrics = cleanLyrics.slice(0, 560).trim();
 
     if (!cleanLyrics) {
       res.status(400).json({ error: "الكلمات فارغة بعد التنظيف." });
@@ -1706,14 +1576,31 @@ async function createApp() {
       : String(language);
     const vocalPrompt = `[Perform this as a ${persona}. Mood: ${mood}. Sing/deliver the lyrics rhythmically with clear musical cadence and feeling in ${langHint}. Do not read any instructions.]\n\n${cleanLyrics}`;
 
+    const runWithTimeout = async <T,>(promise: Promise<T>, ms: number): Promise<T> => {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        return await Promise.race([
+          promise,
+          new Promise<T>((_, reject) => {
+            timer = setTimeout(() => reject(new Error("TTS timeout")), ms);
+          }),
+        ]);
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
+    };
+
     try {
-      const r = await ttsAi.interactions.create({
-        model: "gemini-3.8-flash-tts",
-        input: vocalPrompt,
-        response_format: { type: "audio" },
-        generation_config: { speech_config: [{ voice }] },
-        store: false,
-      });
+      const r = await runWithTimeout(
+        ttsAi.interactions.create({
+          model: "gemini-3.8-flash-tts",
+          input: vocalPrompt,
+          response_format: { type: "audio" },
+          generation_config: { speech_config: [{ voice }] },
+          store: false,
+        }),
+        18000
+      );
       const out = r.output_audio;
       if (!out?.data) {
         throw new Error("Empty vocal audio");
@@ -1726,13 +1613,16 @@ async function createApp() {
     } catch {
       // Fallback to fast lite TTS model
       try {
-        const r2 = await ttsAi.interactions.create({
-          model: "gemini-3.8-flash-lite-tts",
-          input: cleanLyrics,
-          response_format: { type: "audio" },
-          generation_config: { speech_config: [{ voice }] },
-          store: false,
-        });
+        const r2 = await runWithTimeout(
+          ttsAi.interactions.create({
+            model: "gemini-3.8-flash-lite-tts",
+            input: cleanLyrics,
+            response_format: { type: "audio" },
+            generation_config: { speech_config: [{ voice }] },
+            store: false,
+          }),
+          18000
+        );
         const out2 = r2.output_audio;
         if (!out2?.data) {
           throw new Error("تعذر توليد صوت الغناء حالياً.");
@@ -1761,6 +1651,7 @@ async function createApp() {
     consentAccepted: boolean;
     consentAt: number | null;
     whatsappEnabled: boolean;
+    whatsappNumber: string;
     facebookEnabled: boolean;
     instagramEnabled: boolean;
     twitterEnabled: boolean;
@@ -1814,6 +1705,7 @@ async function createApp() {
     consentAt:
       raw?.consentAccepted && typeof raw?.consentAt === "number" ? raw.consentAt : null,
     whatsappEnabled: Boolean(raw?.whatsappEnabled),
+    whatsappNumber: String(raw?.whatsappNumber || "").replace(/[^\d+]/g, "").slice(0, 20),
     facebookEnabled: Boolean(raw?.facebookEnabled),
     instagramEnabled: Boolean(raw?.instagramEnabled),
     twitterEnabled: Boolean(raw?.twitterEnabled),
@@ -1874,6 +1766,7 @@ async function createApp() {
     consentAccepted: false,
     consentAt: null,
     whatsappEnabled: false,
+    whatsappNumber: "",
     facebookEnabled: false,
     instagramEnabled: false,
     twitterEnabled: false,
@@ -1890,6 +1783,7 @@ async function createApp() {
     consentAccepted: cfg.consentAccepted,
     consentAt: cfg.consentAt,
     whatsappEnabled: cfg.whatsappEnabled,
+    whatsappNumber: cfg.whatsappNumber,
     facebookEnabled: cfg.facebookEnabled,
     instagramEnabled: cfg.instagramEnabled,
     twitterEnabled: cfg.twitterEnabled,
@@ -2026,18 +1920,31 @@ async function createApp() {
       twitterServerReady: Boolean(process.env.TWITTER_BEARER_TOKEN),
       webhookVerifyReady: Boolean(process.env.META_VERIFY_TOKEN),
     };
+    const envBase = (process.env.APP_URL || "").trim().replace(/\/+$/, "");
+    const fwdProto = String(req.headers["x-forwarded-proto"] || req.protocol || "https")
+      .split(",")[0]
+      .trim();
+    const fwdHost = String(req.headers["x-forwarded-host"] || req.get("host") || "localhost:3000")
+      .split(",")[0]
+      .trim();
+    const isLocalHost = /^(localhost|127\.0\.0\.1)(:|$)/i.test(fwdHost);
+    const resolvedBase =
+      /^https?:\/\//i.test(envBase) && !envBase.includes("MY_APP_URL")
+        ? envBase
+        : `${isLocalHost ? fwdProto : "https"}://${fwdHost}`;
     res.json({
       config: serializePublicSocialConfig(cfg),
       metaConnected,
-      webhookUrl: `${req.protocol}://${req.get("host")}/api/social-webhook`,
+      webhookUrl: `${resolvedBase}/api/social-webhook`,
     });
   });
 
-  app.post("/api/social-config", (req, res) => {
+  app.post("/api/social-config", requirePaidAccess, (req, res) => {
     const {
       ownerToken,
       consentAccepted,
       whatsappEnabled,
+      whatsappNumber,
       facebookEnabled,
       instagramEnabled,
       twitterEnabled,
@@ -2059,6 +1966,19 @@ async function createApp() {
       typeof businessField === "string"
         ? businessField.trim().slice(0, 400)
         : prev.businessField.trim();
+    const rawWaNum =
+      typeof whatsappNumber === "string"
+        ? whatsappNumber.replace(/[^\d+]/g, "").slice(0, 20)
+        : prev.whatsappNumber;
+    if (rawWaNum) {
+      const normalizedWa = toWhatsAppE164(rawWaNum);
+      if (!normalizedWa) {
+        res.status(400).json({
+          error: "اكتب رقم واتساب صحيح بكود الدولة أو رقم مصري (مثال: 010xxxxxxxx أو 2010xxxxxxxx).",
+        });
+        return;
+      }
+    }
     const canActivate = approved && cleanBusinessField.length > 0;
 
     // Strict onboarding & consent gate: auto-reply CANNOT be enabled without BOTH consent AND business field
@@ -2067,6 +1987,7 @@ async function createApp() {
       consentAccepted: approved,
       consentAt: approved ? prev.consentAt || Date.now() : null,
       whatsappEnabled: canActivate ? Boolean(whatsappEnabled) : false,
+      whatsappNumber: rawWaNum,
       facebookEnabled: canActivate ? Boolean(facebookEnabled) : false,
       instagramEnabled: canActivate ? Boolean(instagramEnabled) : false,
       twitterEnabled: canActivate ? Boolean(twitterEnabled) : false,
@@ -2100,7 +2021,7 @@ async function createApp() {
     });
   });
 
-  app.post("/api/social-updates", (req, res) => {
+  app.post("/api/social-updates", requirePaidAccess, (req, res) => {
     const { ownerToken, text } = req.body ?? {};
     const ownerHash = hashOwnerToken(ownerToken);
     if (!ownerHash) {
@@ -2128,7 +2049,7 @@ async function createApp() {
     res.json({ ok: true, update: newItem, updates: next.updates });
   });
 
-  app.post("/api/social-updates/delete", (req, res) => {
+  app.post("/api/social-updates/delete", requirePaidAccess, (req, res) => {
     const { ownerToken, id } = req.body ?? {};
     const ownerHash = hashOwnerToken(ownerToken);
     if (!ownerHash) {
@@ -2147,7 +2068,7 @@ async function createApp() {
     res.json({ ok: true, updates: next.updates });
   });
 
-  app.post("/api/social-disconnect", (req, res) => {
+  app.post("/api/social-disconnect", requirePaidAccess, (req, res) => {
     const ownerHash = hashOwnerToken(req.body?.ownerToken);
     if (!ownerHash) {
       res.status(400).json({ error: "Invalid session token." });
@@ -2158,7 +2079,7 @@ async function createApp() {
     res.json({ ok: true });
   });
 
-  app.post("/api/social-preview-reply", async (req, res) => {
+  app.post("/api/social-preview-reply", requirePaidAccess, async (req, res) => {
     const { ownerToken, platform = "whatsapp", message = "", language = "ar" } = req.body ?? {};
     const ownerHash = hashOwnerToken(ownerToken);
     if (!ownerHash) {
@@ -2209,6 +2130,7 @@ async function createApp() {
     | "game_builder"
     | "social_auto_reply"
     | "songs"
+    | "pdf_chat"
     | "images"
     | "vip_all";
 
@@ -2223,7 +2145,7 @@ async function createApp() {
     unlocks: Exclude<ServicePlanId, "vip_all">[];
   }
 
-  type DurationOptionId = "month_1" | "month_2" | "year_1";
+  type DurationOptionId = "month_1";
 
   interface DurationOptionDef {
     id: DurationOptionId;
@@ -2235,8 +2157,6 @@ async function createApp() {
 
   const DURATION_OPTIONS: DurationOptionDef[] = [
     { id: "month_1", labelAr: "شهر واحد", labelEn: "1 Month", days: 30, multiplier: 1 },
-    { id: "month_2", labelAr: "شهرين", labelEn: "2 Months", days: 60, multiplier: 2 },
-    { id: "year_1", labelAr: "سنة كاملة", labelEn: "1 Year", days: 365, multiplier: 12 },
   ];
 
   const DURATION_MAP = new Map<DurationOptionId, DurationOptionDef>(
@@ -2390,10 +2310,10 @@ async function createApp() {
   const PAYMENT_PLANS: PaymentPlanDef[] = [
     {
       id: "vip_all",
-      titleAr: "الباقة الكاملة VIP (كل المميزات)",
-      titleEn: "Complete VIP Bundle (All 7 Features)",
-      descAr: "الشخصيات + التطبيقات + المواقع + الألعاب + الأغاني + الصور + خدمات العملاء وربط الحسابات",
-      descEn: "Characters + Apps + Websites + Games + Songs + Images + Customer Service & Account Linking",
+      titleAr: "الباقة الكاملة VIP (شهر واحد)",
+      titleEn: "Complete VIP Bundle (1 Month)",
+      descAr: "جميع المميزات المدفوعة: ملفات PDF + الشخصيات + التطبيقات + المواقع + الألعاب + الواجب والمذاكرة + الأغاني + خدمة العملاء وربط واتساب وفيسبوك (شهر واحد ثم يقفل تلقائياً) — الدردشة الكتابية وإرسال الصور والدائرة الصوتية مجاناً",
+      descEn: "All paid features: PDF + Characters + Apps + Websites + Games + Homework + Songs + WhatsApp/Facebook Auto-Reply (1 month, auto-locks on expiry) — text chat, images & voice circle stay free",
       priceEgp: 40,
       durationDays: 30,
       unlocks: [
@@ -2403,7 +2323,7 @@ async function createApp() {
         "game_builder",
         "social_auto_reply",
         "songs",
-        "images",
+        "pdf_chat",
       ],
     },
   ];
@@ -2535,7 +2455,7 @@ async function createApp() {
     const raw = (process.env.ETISALAT_CASH_NUMBER || process.env.VODAFONE_CASH_NUMBER || "").trim();
     if (/^01[0125]\d{8}$/.test(raw)) return raw;
     // Server-side receiving Etisalat Cash (e& money) wallet number (completely hidden from UI)
-    return "01118472305";
+    return "01112134989";
   };
 
   const getAdminWhatsAppE164 = (): string => {
@@ -2791,7 +2711,7 @@ async function createApp() {
     "game_builder",
     "social_auto_reply",
     "songs",
-    "images",
+    "pdf_chat",
   ];
 
   const sanitizePublicRequest = (r: PaymentRequestRecord, ownerKey?: string) => ({
@@ -2872,29 +2792,236 @@ async function createApp() {
     };
   };
 
-  const sendWhatsAppText = async (toE164: string, body: string): Promise<boolean> => {
-    const token = (process.env.WHATSAPP_ACCESS_TOKEN || "").trim();
-    const phoneId = (process.env.WHATSAPP_PHONE_NUMBER_ID || "").trim();
-    if (!token || !phoneId || !toE164) return false;
-    try {
-      const resp = await fetch(`https://graph.facebook.com/v21.0/${phoneId}/messages`, {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${token}`,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          messaging_product: "whatsapp",
-          to: toE164,
-          type: "text",
-          text: { body: body.slice(0, 3900) },
-        }),
-      });
-      return resp.ok;
-    } catch {
-      return false;
+  isPaidSubscriptionActive = (req: http.IncomingMessage, extraOwnerToken?: string): boolean => {
+    const now = Date.now();
+    const expressLike = req as express.Request;
+    const auth = getAuthenticatedAccount(expressLike);
+    if (auth) {
+      if (auth.account.ownerFreeVip === true || isOwnerFreeMatch(auth.account.name, auth.account.phone)) {
+        return true;
+      }
+      const accState = paymentsStore.get(getAccountOwnerKey(auth.account.id));
+      if (accState?.activeUntil) {
+        for (const svc of ALL_SERVICE_KEYS) {
+          const until = accState.activeUntil[svc];
+          if (typeof until === "number" && until > now) return true;
+        }
+      }
+    }
+    const headerTok = String(req.headers["x-owner-token"] || "").trim();
+    const queryTok =
+      expressLike.query && typeof expressLike.query.ownerToken === "string"
+        ? expressLike.query.ownerToken
+        : "";
+    const bodyTok =
+      expressLike.body && typeof expressLike.body.ownerToken === "string"
+        ? expressLike.body.ownerToken
+        : "";
+    const rawOwnerTok = String(extraOwnerToken || headerTok || queryTok || bodyTok || "").trim();
+    const tokenHash = hashOwnerToken(rawOwnerTok);
+    if (tokenHash) {
+      const profile = profilesStore.get(tokenHash);
+      if (profile && (profile.ownerFreeVip === true || isOwnerFreeMatch(profile.name, profile.phone))) {
+        return true;
+      }
+      const tokState = paymentsStore.get(tokenHash);
+      if (tokState?.activeUntil) {
+        for (const svc of ALL_SERVICE_KEYS) {
+          const until = tokState.activeUntil[svc];
+          if (typeof until === "number" && until > now) return true;
+        }
+      }
+    }
+    return false;
+  };
+
+  const mapMetaWhatsAppError = (code: number | undefined, rawMsg: string): string => {
+    switch (code) {
+      case 131030:
+        return "الرقم ده لسه مش مضاف في قائمة الأرقام المسموح بها (Test Recipients) جوه Meta Developers. ضيف الرقم هناك أو فعّل الحساب الرسمي للإرسال لأي رقم.";
+      case 131047:
+        return "مرّ أكثر من 24 ساعة من آخر رسالة بعتها الشخص ده. خلي الرقم التاني يبعتلك رسالة على واتساب الأول وبعدها الرد هيوصل تلقائي من Meta.";
+      case 131026:
+        return "الرسالة لم توصل — تأكد إن الرقم مسجّل على واتساب ويقبل الرسائل التجارية.";
+      case 190:
+        return "تصريح Meta (Access Token) منتهي الصلاحية على الخادم. جدّد التوكن في Meta Developers وإعادة الحفظ في Secrets.";
+      case 133010:
+        return "رقم واتساب بيزنس غير مسجل أو غير مفعّل بعد على Meta Cloud API.";
+      case 100:
+        return "تأكد من كتابة رقم واتساب صحيح بكود الدولة (مثال: 2010xxxxxxxx أو 010xxxxxxxx).";
+      default:
+        return rawMsg
+          ? `رفضت Meta الإرسال: ${rawMsg.slice(0, 180)}`
+          : "تعذر إرسال الرسالة عبر Meta حالياً.";
     }
   };
+
+  const sendWhatsAppTextDetailed = async (
+    toE164: string,
+    body: string
+  ): Promise<{ ok: boolean; messageId?: string; errorCode?: number; error?: string }> => {
+    const token = (process.env.WHATSAPP_ACCESS_TOKEN || "").trim();
+    const phoneId = (process.env.WHATSAPP_PHONE_NUMBER_ID || "").trim();
+    const cleanTo = String(toE164 || "").replace(/\D/g, "");
+    if (!token || !phoneId) {
+      return {
+        ok: false,
+        error: "إعدادات Meta WhatsApp غير مكتملة على الخادم.",
+      };
+    }
+    if (!/^\d{10,15}$/.test(cleanTo)) {
+      return {
+        ok: false,
+        error: "رقم واتساب غير صحيح — اكتب 11 رقم مصري أو رقم دولي بكود الدولة.",
+      };
+    }
+    try {
+      const resp = await fetch(
+        `https://graph.facebook.com/v21.0/${encodeURIComponent(phoneId)}/messages`,
+        {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${token}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            messaging_product: "whatsapp",
+            to: cleanTo,
+            type: "text",
+            text: { body: body.slice(0, 3900) },
+          }),
+        }
+      );
+      const data = (await resp.json().catch(() => null)) as {
+        messages?: Array<{ id?: string }>;
+        error?: { code?: number; message?: string };
+      } | null;
+      if (resp.ok) {
+        return { ok: true, messageId: data?.messages?.[0]?.id };
+      }
+      const errCode = data?.error?.code;
+      const errMsg = String(data?.error?.message || "");
+      console.warn("[whatsapp-send] Meta error:", resp.status, errCode || "unknown");
+      return {
+        ok: false,
+        errorCode: errCode,
+        error: mapMetaWhatsAppError(errCode, errMsg),
+      };
+    } catch {
+      return { ok: false, error: "تعذر الاتصال بخادم Meta الآن." };
+    }
+  };
+
+  const sendWhatsAppText = async (toE164: string, body: string): Promise<boolean> => {
+    const res = await sendWhatsAppTextDetailed(toE164, body);
+    return res.ok;
+  };
+
+  // Per-owner rate limit for outbound WhatsApp sends (max 10 per 10 minutes)
+  const socialWaSendHistory = new Map<string, number[]>();
+
+  app.get("/api/social-meta-check", requirePaidAccess, async (_req, res) => {
+    const token = (process.env.WHATSAPP_ACCESS_TOKEN || "").trim();
+    const phoneId = (process.env.WHATSAPP_PHONE_NUMBER_ID || "").trim();
+    if (!token || !phoneId) {
+      res.json({
+        connected: false,
+        reason: "missing_credentials",
+        message: "إعدادات Meta WhatsApp غير مضافة على الخادم بعد.",
+      });
+      return;
+    }
+    try {
+      const resp = await fetch(
+        `https://graph.facebook.com/v21.0/${encodeURIComponent(
+          phoneId
+        )}?fields=verified_name,quality_rating,code_verification_status`,
+        { headers: { Authorization: `Bearer ${token}` } }
+      );
+      const data = (await resp.json().catch(() => null)) as {
+        verified_name?: string;
+        quality_rating?: string;
+        code_verification_status?: string;
+        error?: { code?: number; message?: string };
+      } | null;
+      if (!resp.ok) {
+        res.json({
+          connected: false,
+          reason: "meta_rejected",
+          errorCode: data?.error?.code,
+          message: mapMetaWhatsAppError(data?.error?.code, String(data?.error?.message || "")),
+        });
+        return;
+      }
+      res.json({
+        connected: true,
+        verifiedName: String(data?.verified_name || "WhatsApp Business"),
+        qualityRating: String(data?.quality_rating || "UNKNOWN"),
+        verificationStatus: String(data?.code_verification_status || ""),
+      });
+    } catch {
+      res.json({
+        connected: false,
+        reason: "network_error",
+        message: "تعذر فحص الربط مع Meta حالياً.",
+      });
+    }
+  });
+
+  app.post("/api/social-send-whatsapp", requirePaidAccess, async (req, res) => {
+    const auth = getAuthenticatedAccount(req);
+    if (auth?.viaCookie && !verifyCookieCsrf(req)) {
+      res.status(403).json({ error: "Invalid request origin." });
+      return;
+    }
+    const { ownerToken, toPhone, message } = req.body ?? {};
+    const ownerHash = auth ? getAccountOwnerKey(auth.account.id) : hashOwnerToken(ownerToken);
+    if (!ownerHash) {
+      res.status(400).json({ error: "Invalid session token." });
+      return;
+    }
+    const normalizedTo = toWhatsAppE164(String(toPhone || ""));
+    if (!normalizedTo) {
+      res.status(400).json({
+        error: "من فضلك اكتب رقم واتساب صحيح (مثال: 010xxxxxxxx أو رقم دولي بكود الدولة).",
+      });
+      return;
+    }
+    const cleanMsg = String(message || "").trim().slice(0, 1500);
+    if (!cleanMsg) {
+      res.status(400).json({ error: "من فضلك اكتب نص الرسالة الأول." });
+      return;
+    }
+
+    const now = Date.now();
+    const recent = (socialWaSendHistory.get(ownerHash) || []).filter(
+      (t) => now - t < 10 * 60 * 1000
+    );
+    if (recent.length >= 10) {
+      res.status(429).json({
+        error: "تم الوصول للحد المؤقت للإرسال (10 رسائل كل 10 دقائق). حاول بعد قليل.",
+      });
+      return;
+    }
+
+    const result = await sendWhatsAppTextDetailed(normalizedTo, cleanMsg);
+    if (!result.ok) {
+      res.status(422).json({
+        ok: false,
+        errorCode: result.errorCode,
+        error: result.error || "تعذر إرسال الرسالة عبر Meta.",
+      });
+      return;
+    }
+    recent.push(now);
+    socialWaSendHistory.set(ownerHash, recent);
+    res.json({
+      ok: true,
+      to: normalizedTo,
+      messageId: result.messageId,
+      message: "تم إرسال الرسالة عبر Meta WhatsApp بنجاح!",
+    });
+  });
 
   const uploadWhatsAppMedia = async (
     buffer: Buffer,
@@ -2949,12 +3076,12 @@ async function createApp() {
       `الاسم: ${record.buyerName || "غير محدد"}`,
       `رقم المشتري: ${record.buyerPhone || record.senderPhone}`,
       `المحفظة المرسلة: ${record.senderPhone}`,
-      `الباقة: ${plan.titleAr} (${duration.labelAr})`,
+      `الباقة: ${plan.titleAr} (شهر واحد — 30 يوم ثم يقفل تلقائياً)`,
       `المبلغ: ${record.amountEgp} ج.م`,
       `رقم العملية: ${record.transactionRef}`,
       receiptSignedUrl ? `صورة الإيصال: ${receiptSignedUrl}` : "",
       `رابط سريع للموافقة/الرفض:\n${actionUrl}`,
-      `\nهل تريد الموافقة وتفعيل الباقة تلقائياً للمشتري؟`,
+      `\nهل تريد الموافقة وتفعيل جميع المميزات للشخص لمدة شهر واحد (30 يوم) فقط؟`,
     ]
       .filter(Boolean)
       .join("\n");
@@ -3050,14 +3177,13 @@ async function createApp() {
       const plan = PLAN_MAP.get(target.planId);
       if (plan) {
         const now = Date.now();
-        const unlockDays =
-          typeof target.durationDays === "number" && target.durationDays > 0
-            ? target.durationDays
-            : plan.durationDays;
+        // Strictly unlock for 1 month (30 days), then automatically re-lock when expired
+        const unlockDays = 30;
         const addMs = unlockDays * 24 * 60 * 60 * 1000;
+        const nextExpiry = now + addMs;
         for (const svc of plan.unlocks) {
           const currentEnd = state.activeUntil[svc] || 0;
-          state.activeUntil[svc] = Math.max(currentEnd, now) + addMs;
+          state.activeUntil[svc] = currentEnd > now ? currentEnd + addMs : nextExpiry;
         }
         // Mirror active entitlement onto the buyer's personal account if linked
         if (target.accountId) {
@@ -3101,7 +3227,7 @@ async function createApp() {
     if (buyerTo && isWhatsAppCloudConfigured()) {
       const msg =
         decision === "approved"
-          ? `أهلاً ${target.buyerName || ""} 🎉\nتمت الموافقة على طلب الدفع الخاص بك في STiMAi وتفعيل الباقة تلقائياً الآن!`
+          ? `أهلاً ${target.buyerName || ""}\nتمت الموافقة على طلب الدفع في STiMAi وتم تفعيل جميع المميزات لك لمدة شهر واحد (30 يوم) تلقائياً — بعد انتهاء الشهر يقفل تلقائياً لحين التجديد.`
           : `أهلاً ${target.buyerName || ""}\nنعتذر، تم رفض طلب الدفع (#${target.shortCode || target.id.slice(-6).toUpperCase()}). ${target.adminNote ? `السبب: ${target.adminNote}` : "يرجى التأكد من بيانات التحويل والمحاولة مجدداً."}`;
       void sendWhatsAppText(buyerTo, msg);
     }
@@ -3564,7 +3690,8 @@ async function createApp() {
       res.status(400).json({ error: "الباقة المختارة غير صالحة." });
       return;
     }
-    const duration = DURATION_MAP.get(durationId as DurationOptionId) || DURATION_OPTIONS[0];
+    // Always enforce single 1-month (30-day) subscription duration server-side
+    const duration = DURATION_OPTIONS[0];
     const cleanPhone = normalizeEgyptPhone(String(senderPhone || buyerPhone || auth?.account.phone || ""));
     if (!/^01[0125]\d{8}$/.test(cleanPhone)) {
       res.status(400).json({
@@ -3914,13 +4041,17 @@ async function createApp() {
     res.json(twaManifest);
   });
 
-  // Official Meta Webhook verification (WhatsApp Cloud API & Facebook Messenger)
+  // Official Meta Webhook verification (WhatsApp Cloud API, Facebook Messenger & Instagram)
   app.get("/api/social-webhook", (req, res) => {
     const mode = req.query["hub.mode"];
-    const token = req.query["hub.verify_token"];
+    const token = String(req.query["hub.verify_token"] || "");
     const challenge = req.query["hub.challenge"];
-    const expected = process.env.META_VERIFY_TOKEN;
-    if (mode === "subscribe" && expected && token === expected) {
+    const expected = (process.env.META_VERIFY_TOKEN || "").trim();
+    if (!expected) {
+      res.status(503).send("META_VERIFY_TOKEN is not configured on the server yet.");
+      return;
+    }
+    if (mode === "subscribe" && timingSafeSecretMatch(token, expected)) {
       res.status(200).send(String(challenge || ""));
       return;
     }
@@ -3987,77 +4118,116 @@ async function createApp() {
         }
       }
 
-      // 2) Customer-service auto-reply (existing flow)
-      const activeCfg = Array.from(socialConfigStore.values()).find(
-        (c) =>
-          c.consentAccepted &&
-          c.businessField.trim().length > 0 &&
-          (c.whatsappEnabled ||
-            c.facebookEnabled ||
-            c.instagramEnabled ||
-            c.twitterEnabled)
+      // 2) Customer-service auto-reply — pick active config matching THIS specific platform!
+      const entries = Array.isArray(body.entry) ? body.entry : [];
+      const configs = Array.from(socialConfigStore.values()).filter(
+        (c) => c.consentAccepted && c.businessField.trim().length > 0
       );
-      if (!activeCfg) return;
 
-      // WhatsApp Business Cloud API incoming text
+      // WhatsApp Business Cloud API incoming messages
       if (
         body.object === "whatsapp_business_account" &&
-        activeCfg.whatsappEnabled &&
         process.env.WHATSAPP_ACCESS_TOKEN &&
         process.env.WHATSAPP_PHONE_NUMBER_ID
       ) {
-        const entry = body.entry?.[0];
-        const msgObj = entry?.changes?.[0]?.value?.messages?.[0];
-        const from = msgObj?.from;
-        const text = msgObj?.text?.body;
-        if (from && text) {
-          const result = await generateSocialReplyText(text, activeCfg, "whatsapp", "ar");
-          if (result.reply) {
-            await fetch(
-              `https://graph.facebook.com/v21.0/${process.env.WHATSAPP_PHONE_NUMBER_ID}/messages`,
-              {
-                method: "POST",
-                headers: {
-                  Authorization: `Bearer ${process.env.WHATSAPP_ACCESS_TOKEN}`,
-                  "Content-Type": "application/json",
-                },
-                body: JSON.stringify({
-                  messaging_product: "whatsapp",
-                  to: from,
-                  type: "text",
-                  text: { body: result.reply },
-                }),
-              }
+        const waEnabledConfigs = configs.filter((c) => c.whatsappEnabled);
+        if (!waEnabledConfigs.length) return;
+        for (const entry of entries) {
+          const changes = Array.isArray(entry?.changes) ? entry.changes : [];
+          for (const ch of changes) {
+            const displayPhoneE164 = toWhatsAppE164(
+              String(ch?.value?.metadata?.display_phone_number || "")
             );
+            const waCfg =
+              (displayPhoneE164
+                ? waEnabledConfigs.find(
+                    (c) => toWhatsAppE164(c.whatsappNumber) === displayPhoneE164
+                  )
+                : undefined) || waEnabledConfigs[0];
+            const msgs = Array.isArray(ch?.value?.messages) ? ch.value.messages : [];
+            for (const msgObj of msgs) {
+              const from = msgObj?.from;
+              const text = msgObj?.text?.body;
+              if (!from || !text) continue;
+              const result = await generateSocialReplyText(text, waCfg, "whatsapp", "ar");
+              if (result.reply) {
+                const sendRes = await sendWhatsAppTextDetailed(String(from), result.reply);
+                if (!sendRes.ok) {
+                  console.warn(
+                    "[social-webhook] WhatsApp auto-reply failed:",
+                    sendRes.errorCode || "unknown"
+                  );
+                }
+              }
+            }
           }
         }
       }
 
-      // Facebook Messenger incoming text
-      if (
-        body.object === "page" &&
-        activeCfg.facebookEnabled &&
-        process.env.FACEBOOK_PAGE_ACCESS_TOKEN
-      ) {
-        const ev = body.entry?.[0]?.messaging?.[0];
-        const senderId = ev?.sender?.id;
-        const text = ev?.message?.text;
-        if (senderId && text && !ev?.message?.is_echo) {
-          const result = await generateSocialReplyText(text, activeCfg, "facebook", "ar");
-          if (result.reply) {
-            await fetch(
-              `https://graph.facebook.com/v21.0/me/messages?access_token=${encodeURIComponent(
-                process.env.FACEBOOK_PAGE_ACCESS_TOKEN
-              )}`,
-              {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({
-                  recipient: { id: senderId },
-                  message: { text: result.reply },
-                }),
+      // Facebook Messenger incoming messages
+      if (body.object === "page" && process.env.FACEBOOK_PAGE_ACCESS_TOKEN) {
+        const fbCfg = configs.find((c) => c.facebookEnabled);
+        if (!fbCfg) return;
+        for (const entry of entries) {
+          const events = Array.isArray(entry?.messaging) ? entry.messaging : [];
+          for (const ev of events) {
+            const senderId = ev?.sender?.id;
+            const text = ev?.message?.text;
+            if (!senderId || !text || ev?.message?.is_echo) continue;
+            const result = await generateSocialReplyText(text, fbCfg, "facebook", "ar");
+            if (result.reply) {
+              const resp = await fetch(
+                `https://graph.facebook.com/v21.0/me/messages?access_token=${encodeURIComponent(
+                  process.env.FACEBOOK_PAGE_ACCESS_TOKEN
+                )}`,
+                {
+                  method: "POST",
+                  headers: { "Content-Type": "application/json" },
+                  body: JSON.stringify({
+                    recipient: { id: senderId },
+                    message: { text: result.reply },
+                  }),
+                }
+              );
+              if (!resp.ok) {
+                console.warn("[social-webhook] Facebook send failed:", resp.status);
               }
-            );
+            }
+          }
+        }
+      }
+
+      // Instagram Messaging incoming messages
+      const igToken =
+        process.env.INSTAGRAM_ACCESS_TOKEN || process.env.FACEBOOK_PAGE_ACCESS_TOKEN;
+      if (body.object === "instagram" && igToken) {
+        const igCfg = configs.find((c) => c.instagramEnabled);
+        if (!igCfg) return;
+        for (const entry of entries) {
+          const events = Array.isArray(entry?.messaging) ? entry.messaging : [];
+          for (const ev of events) {
+            const senderId = ev?.sender?.id;
+            const text = ev?.message?.text;
+            if (!senderId || !text || ev?.message?.is_echo) continue;
+            const result = await generateSocialReplyText(text, igCfg, "instagram", "ar");
+            if (result.reply) {
+              const resp = await fetch(
+                `https://graph.facebook.com/v21.0/me/messages?access_token=${encodeURIComponent(
+                  igToken
+                )}`,
+                {
+                  method: "POST",
+                  headers: { "Content-Type": "application/json" },
+                  body: JSON.stringify({
+                    recipient: { id: senderId },
+                    message: { text: result.reply },
+                  }),
+                }
+              );
+              if (!resp.ok) {
+                console.warn("[social-webhook] Instagram send failed:", resp.status);
+              }
+            }
           }
         }
       }
@@ -4345,9 +4515,18 @@ async function createApp() {
 
   wss.on("connection", async (clientWs: WebSocket, req) => {
     const reqUrl = new URL(req.url || "/live", `http://${req.headers.host || "localhost"}`);
+    const wsOwnerToken = reqUrl.searchParams.get("ownerToken") || "";
+    const characterParam = reqUrl.searchParams.get("character") || "";
+    // Normal Live Voice Circle (no character param) is FREE; Interactive Characters require 30-day paid plan
+    if (characterParam && !isPaidSubscriptionActive(req, wsOwnerToken)) {
+      if (clientWs.readyState === WebSocket.OPEN) {
+        clientWs.send(JSON.stringify(PAYMENT_REQUIRED_PAYLOAD));
+      }
+      clientWs.close(4402, "PAYMENT_REQUIRED");
+      return;
+    }
     const language = reqUrl.searchParams.get("lang") || "ar-eg";
     const genderParam = reqUrl.searchParams.get("gender") === "male" ? "male" : "female";
-    const characterParam = reqUrl.searchParams.get("character") || "";
     const streamIdParam = reqUrl.searchParams.get("streamId") || "";
     const validStreamId = /^[a-zA-Z0-9_-]{12,64}$/.test(streamIdParam) ? streamIdParam : "";
     const audioStream = validStreamId ? getOrCreateAudioStream(validStreamId) : null;
