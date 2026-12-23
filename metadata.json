@@ -1,0 +1,6 @@
+{
+  "name": "STiMAi",
+  "description": "STiMAi — مساعد ذكاء اصطناعي فائق السرعة للمحادثة، المكالمات الصوتية الحية باللهجة المصرية، ومعالجة الصور والفيديوهات.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

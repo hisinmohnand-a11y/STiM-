@@ -1,0 +1,184 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Cairo", "Outfit", system-ui, -apple-system, sans-serif;
+  --font-display: "Outfit", "Cairo", system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, monospace;
+}
+
+@layer base {
+  html,
+  body {
+    background-color: #030408;
+    color: #e2e8f0;
+    font-family: var(--font-sans);
+    overscroll-behavior: none;
+  }
+
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: rgba(99, 102, 241, 0.35) transparent;
+  }
+}
+
+@keyframes orbPulse {
+  0%, 100% {
+    transform: scale(1);
+    opacity: 0.72;
+  }
+  50% {
+    transform: scale(1.06);
+    opacity: 1;
+  }
+}
+
+@keyframes goldSweep {
+  0% {
+    transform: rotate(0deg);
+  }
+  100% {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes ringColorShift {
+  0% {
+    border-color: #22d3ee;
+    box-shadow: 0 0 26px rgba(34, 211, 238, 0.42), inset 0 0 16px rgba(34, 211, 238, 0.18);
+  }
+  33% {
+    border-color: #3b82f6;
+    box-shadow: 0 0 26px rgba(59, 130, 246, 0.42), inset 0 0 16px rgba(59, 130, 246, 0.18);
+  }
+  66% {
+    border-color: #a855f7;
+    box-shadow: 0 0 28px rgba(168, 85, 247, 0.44), inset 0 0 18px rgba(168, 85, 247, 0.22);
+  }
+  100% {
+    border-color: #22d3ee;
+    box-shadow: 0 0 26px rgba(34, 211, 238, 0.42), inset 0 0 16px rgba(34, 211, 238, 0.18);
+  }
+}
+
+.orb-ring-spin {
+  animation: goldSweep 14s linear infinite;
+}
+
+.orb-breathe {
+  animation: orbPulse 2.8s cubic-bezier(0.16, 1, 0.3, 1) infinite;
+}
+
+.thin-color-ring {
+  animation: ringColorShift 4.5s ease-in-out infinite;
+}
+
+.luxury-canvas {
+  background-color: #030408;
+  background-image:
+    radial-gradient(ellipse 75% 44% at 50% 0%, rgba(56, 130, 246, 0.14), transparent 70%),
+    radial-gradient(ellipse 65% 38% at 50% 100%, rgba(168, 85, 247, 0.10), transparent 75%),
+    radial-gradient(ellipse 45% 28% at 15% 45%, rgba(34, 211, 238, 0.06), transparent 70%);
+}
+
+.luxury-surface {
+  background: linear-gradient(180deg, rgba(16, 21, 40, 0.92) 0%, rgba(7, 10, 22, 0.96) 100%);
+  box-shadow: inset 0 1px 0 rgba(165, 180, 252, 0.10), 0 12px 32px rgba(0, 0, 0, 0.55);
+}
+
+.luxury-gold-btn {
+  background: linear-gradient(135deg, #22d3ee 0%, #3b82f6 38%, #6366f1 70%, #a855f7 100%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.32), 0 6px 22px rgba(99, 102, 241, 0.38);
+}
+
+@keyframes companionBreathe {
+  0%, 100% {
+    transform: translate3d(0px, 0px, 0px) scale(1);
+  }
+  50% {
+    transform: translate3d(0px, -1.5px, 0px) scale(1.005);
+  }
+}
+
+@keyframes companionSpeak {
+  0%, 100% {
+    transform: translate3d(0px, 0px, 0px) scale(1.002);
+  }
+  50% {
+    transform: translate3d(0px, -2px, 0px) scale(1.008);
+  }
+}
+
+.companion-breathe {
+  animation: companionBreathe 5.4s ease-in-out infinite;
+  transform-origin: 50% 75%;
+  will-change: transform;
+}
+
+.companion-speaking {
+  animation: companionSpeak 3.2s ease-in-out infinite;
+  transform-origin: 50% 75%;
+  will-change: transform;
+}
+
+@keyframes companionYaraIdle {
+  0% {
+    transform: translate3d(0px, 0px, 0px) rotate(-1.1deg) scale(1.06);
+  }
+  25% {
+    transform: translate3d(2px, -3px, 0px) rotate(0.4deg) scale(1.065);
+  }
+  50% {
+    transform: translate3d(1px, -1px, 0px) rotate(1.3deg) scale(1.06);
+  }
+  75% {
+    transform: translate3d(-2px, -3.5px, 0px) rotate(-0.3deg) scale(1.065);
+  }
+  100% {
+    transform: translate3d(0px, 0px, 0px) rotate(-1.1deg) scale(1.06);
+  }
+}
+
+@keyframes companionYaraSpeak {
+  0% {
+    transform: translate3d(0px, 0px, 0px) rotate(-1.8deg) scale(1.07);
+  }
+  20% {
+    transform: translate3d(3px, -5px, 0px) rotate(0.9deg) scale(1.078);
+  }
+  40% {
+    transform: translate3d(-1px, -2px, 0px) rotate(2.1deg) scale(1.072);
+  }
+  60% {
+    transform: translate3d(-3px, -5.5px, 0px) rotate(-0.6deg) scale(1.08);
+  }
+  80% {
+    transform: translate3d(2px, -2.5px, 0px) rotate(1.2deg) scale(1.073);
+  }
+  100% {
+    transform: translate3d(0px, 0px, 0px) rotate(-1.8deg) scale(1.07);
+  }
+}
+
+.companion-yara-idle {
+  animation: companionYaraIdle 5.2s ease-in-out infinite;
+  transform-origin: 50% 68%;
+  will-change: transform;
+}
+
+.companion-yara-speaking {
+  animation: companionYaraSpeak 2.8s ease-in-out infinite;
+  transform-origin: 50% 68%;
+  will-change: transform;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .orb-ring-spin,
+  .orb-breathe,
+  .thin-color-ring,
+  .companion-breathe,
+  .companion-speaking,
+  .companion-yara-idle,
+  .companion-yara-speaking {
+    animation: none;
+  }
+}

@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <radialGradient id="bgGrad" cx="35%" cy="25%" r="85%">
+      <stop offset="0%" stop-color="#111834" />
+      <stop offset="55%" stop-color="#070914" />
+      <stop offset="100%" stop-color="#030408" />
+    </radialGradient>
+    <radialGradient id="orbGrad" cx="35%" cy="28%" r="72%">
+      <stop offset="0%" stop-color="#17224A" />
+      <stop offset="60%" stop-color="#0A0E1F" />
+      <stop offset="100%" stop-color="#04060E" />
+    </radialGradient>
+    <linearGradient id="accentRing" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#22D3EE" />
+      <stop offset="38%" stop-color="#3B82F6" />
+      <stop offset="70%" stop-color="#6366F1" />
+      <stop offset="100%" stop-color="#A855F7" />
+    </linearGradient>
+    <linearGradient id="textAccent" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#67E8F9" />
+      <stop offset="50%" stop-color="#60A5FA" />
+      <stop offset="100%" stop-color="#C084FC" />
+    </linearGradient>
+    <linearGradient id="whiteText" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#FFFFFF" />
+      <stop offset="100%" stop-color="#CBD5E1" />
+    </linearGradient>
+  </defs>
+
+  <rect width="512" height="512" rx="108" fill="url(#bgGrad)" />
+  <rect x="10" y="10" width="492" height="492" rx="98" fill="none" stroke="url(#accentRing)" stroke-opacity="0.35" stroke-width="2" />
+
+  <circle cx="256" cy="256" r="196" fill="none" stroke="#94A3B8" stroke-opacity="0.22" stroke-width="2" stroke-dasharray="4 14" />
+  <circle cx="256" cy="256" r="176" fill="url(#orbGrad)" stroke="url(#accentRing)" stroke-width="6" />
+  <circle cx="256" cy="256" r="158" fill="none" stroke="#38BDF8" stroke-opacity="0.25" stroke-width="1.5" stroke-dasharray="3 9" />
+
+  <path d="M244 96 L256 80 L268 96 Z" fill="#67E8F9" />
+
+  <text x="256" y="246" text-anchor="middle" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="84" font-weight="800" letter-spacing="3" fill="url(#whiteText)">STiM</text>
+  <text x="256" y="324" text-anchor="middle" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="66" font-weight="700" letter-spacing="6" fill="url(#textAccent)">Ai</text>
+</svg>
