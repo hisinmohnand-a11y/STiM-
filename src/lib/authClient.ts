@@ -22,6 +22,7 @@ export interface AccountPaymentOrder {
   hasReceipt?: boolean;
   receiptUrl?: string;
   whatsappSent?: boolean;
+  gmailSent?: boolean;
   note?: string;
   status: "pending" | "approved" | "rejected" | "cancelled";
   adminNote?: string;

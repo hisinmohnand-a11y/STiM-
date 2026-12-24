@@ -7,6 +7,7 @@ import {
   HelpCircle,
   ImagePlus,
   Loader2,
+  Send,
   Sparkles,
   X,
   XCircle,
@@ -79,6 +80,9 @@ export function HomeworkModal({
     name: string;
   } | null>(null);
   const [answerText, setAnswerText] = useState("");
+  const [followUpMessages, setFollowUpMessages] = useState<Array<{ role: "user" | "assistant"; text: string }>>([]);
+  const [followUpInput, setFollowUpInput] = useState("");
+  const [isSendingFollowUp, setIsSendingFollowUp] = useState(false);
   const [quizTitle, setQuizTitle] = useState("");
   const [quizQuestions, setQuizQuestions] = useState<QuizQuestionItem[]>([]);
   const [selectedAnswers, setSelectedAnswers] = useState<Record<number, number>>({});
@@ -95,6 +99,8 @@ export function HomeworkModal({
     setSubject(initialItem.subject || "general");
     setQuestion(initialItem.question || "");
     setAnswerText(initialItem.answer || "");
+    setFollowUpMessages([]);
+    setFollowUpInput("");
     setQuizQuestions(initialItem.quiz || []);
     setQuizTitle(initialItem.question || "");
     setSelectedAnswers({});
@@ -185,6 +191,8 @@ export function HomeworkModal({
         onHomeworkSaved(saved);
       } else {
         setAnswerText("");
+        setFollowUpMessages([]);
+        setFollowUpInput("");
         setQuizQuestions([]);
         const res = await authFetch("/api/homework-solve", {
           method: "POST",
@@ -267,6 +275,92 @@ export function HomeworkModal({
       }
     } finally {
       setIsLoading(false);
+    }
+  };
+
+  const handleSendFollowUp = async () => {
+    const msg = followUpInput.trim();
+    if (!msg || isSendingFollowUp || isLoading) return;
+    const subjectLabel =
+      SUBJECT_OPTIONS.find((s) => s.id === subject)?.[isRtl ? "ar" : "en"] ||
+      subject;
+    const historyPayload = [
+      ...(question.trim() ? [{ role: "user" as const, text: question.trim() }] : []),
+      ...(answerText.trim() ? [{ role: "assistant" as const, text: answerText.trim() }] : []),
+      ...followUpMessages,
+    ];
+    setFollowUpInput("");
+    setErrorMsg("");
+    setIsSendingFollowUp(true);
+    setFollowUpMessages((prev) => [
+      ...prev,
+      { role: "user", text: msg },
+      { role: "assistant", text: "" },
+    ]);
+
+    try {
+      const res = await authFetch("/api/homework-solve", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          question: msg,
+          subject: subjectLabel,
+          mode,
+          language,
+          history: historyPayload,
+        }),
+      });
+      if (!res.ok || !res.body) {
+        const errData = await res.json().catch(() => null);
+        throw new Error(errData?.error || (isRtl ? "تعذر إرسال الرسالة الآن." : "Could not send message."));
+      }
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = "";
+      let fullText = "";
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const events = buffer.split("\n\n");
+        buffer = events.pop() || "";
+        for (const raw of events) {
+          const line = raw.split("\n").find((l) => l.startsWith("data:"));
+          if (!line) continue;
+          const jsonStr = line.slice(5).trim();
+          if (!jsonStr) continue;
+          let evt: { type?: string; text?: string; fullText?: string; message?: string };
+          try {
+            evt = JSON.parse(jsonStr);
+          } catch {
+            continue;
+          }
+          if (evt.type === "delta" && evt.text) {
+            fullText += evt.text;
+            setFollowUpMessages((prev) => {
+              const next = [...prev];
+              next[next.length - 1] = { role: "assistant", text: fullText };
+              return next;
+            });
+          } else if (evt.type === "done" && evt.fullText) {
+            fullText = evt.fullText;
+            setFollowUpMessages((prev) => {
+              const next = [...prev];
+              next[next.length - 1] = { role: "assistant", text: fullText };
+              return next;
+            });
+          } else if (evt.type === "error") {
+            throw new Error(evt.message || "Error");
+          }
+        }
+      }
+    } catch (err: unknown) {
+      setErrorMsg(
+        err instanceof Error ? err.message : isRtl ? "حدث خطأ غير متوقع." : "Unexpected error."
+      );
+      setFollowUpMessages((prev) => prev.slice(0, -1));
+    } finally {
+      setIsSendingFollowUp(false);
     }
   };
 
@@ -460,16 +554,67 @@ export function HomeworkModal({
             </div>
           )}
 
-          {/* Streaming Solution Viewer */}
+          {/* Streaming Solution Viewer + Follow-up Message Chat */}
           {answerText && mode !== "quiz" && (
-            <div className="rounded-2xl bg-gradient-to-b from-[#131620] to-[#090D1A] border border-[#6366F1]/35 p-5 space-y-2.5">
-              <div className="flex items-center gap-2 text-xs font-bold text-[#A5B4FC]">
-                <GraduationCap className="w-4 h-4 text-[#6366F1]" />
-                <span>{isRtl ? "الإجابة والشرح التفصيلي" : "Step-by-Step Solution"}</span>
+            <div className="space-y-4">
+              <div className="rounded-2xl bg-gradient-to-b from-[#131620] to-[#090D1A] border border-[#6366F1]/35 p-5 space-y-2.5">
+                <div className="flex items-center gap-2 text-xs font-bold text-[#A5B4FC]">
+                  <GraduationCap className="w-4 h-4 text-[#6366F1]" />
+                  <span>{isRtl ? "الإجابة والشرح التفصيلي" : "Step-by-Step Solution"}</span>
+                </div>
+                <div className="text-[15px] text-[#F3F4F6] leading-loose whitespace-pre-wrap">
+                  {answerText}
+                </div>
               </div>
-              <div className="text-[15px] text-[#F3F4F6] leading-loose whitespace-pre-wrap">
-                {answerText}
-              </div>
+
+              {followUpMessages.length > 0 && (
+                <div className="space-y-2.5">
+                  {followUpMessages.map((fm, idx) => (
+                    <div
+                      key={idx}
+                      className={`rounded-2xl px-4 py-3 text-sm leading-relaxed whitespace-pre-wrap ${
+                        fm.role === "user"
+                          ? "bg-[#6366F1]/20 border border-[#6366F1]/45 text-white ms-8"
+                          : "bg-[#0E1326] border border-white/12 text-[#F3F4F6] me-4"
+                      }`}
+                    >
+                      {fm.text || (isRtl ? "جاري الرد..." : "Thinking...")}
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void handleSendFollowUp();
+                }}
+                className="flex items-center gap-2 rounded-2xl bg-[#0E1326] border border-[#6366F1]/40 p-2"
+              >
+                <input
+                  type="text"
+                  value={followUpInput}
+                  onChange={(e) => setFollowUpInput(e.target.value)}
+                  placeholder={
+                    isRtl
+                      ? "ابعت رسالة أو سؤال تاني في المذاكرة..."
+                      : "Send a follow-up question..."
+                  }
+                  className="flex-1 min-w-0 bg-transparent px-3 py-2 text-sm text-white placeholder-[#828A9B] focus:outline-none"
+                />
+                <button
+                  type="submit"
+                  disabled={isSendingFollowUp || !followUpInput.trim()}
+                  className="min-h-[40px] px-4 rounded-xl luxury-gold-btn text-white text-xs font-bold inline-flex items-center gap-1.5 disabled:opacity-40 shrink-0"
+                >
+                  {isSendingFollowUp ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <Send className="w-4 h-4" />
+                  )}
+                  <span>{isRtl ? "إرسال" : "Send"}</span>
+                </button>
+              </form>
             </div>
           )}
 

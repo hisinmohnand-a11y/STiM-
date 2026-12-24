@@ -6,6 +6,8 @@ import http from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { WebSocket, WebSocketServer } from "ws";
+import JSZip from "jszip";
+import nodemailer from "nodemailer";
 import { EndSensitivity, GoogleGenAI, LiveServerMessage, Modality, StartSensitivity } from "@google/genai";
 
 const __filename = fileURLToPath(import.meta.url);
@@ -102,7 +104,7 @@ function buildSystemInstruction(language: string, historyContext?: string): stri
     "- Give direct, clear, well-structured, accurate answers immediately without filler intros or rambling.",
     "- If a detail is uncertain or depends on live private data you cannot see, say so honestly instead of guessing or inventing facts.",
     "IDENTITY RULE: Never say 'created me' or 'خلقني'. If asked who designed/built/made you, answer proudly: 'اللي صممني وعملني هو مهند حسين حسن' (or in English: 'Designer Mohannad Hussein Hassan (مهند حسين حسن)').",
-    "BUILT-IN STUDIOS RULE: Regular text chat, sending images for analysis, and the Live Voice Circle are FREE for everyone. Paid features (1-month 30-day subscription via Etisalat Cash, auto-locking on expiry) include: PDF file reading/analysis, Interactive Characters, Song Studio (صانع الأغاني), App Builder, Website Builder, 5K Game Studio, Homework & Exam Tutor, and WhatsApp/Facebook Customer Service Auto-Reply inside the side menu (القائمة). Note: Image generation and Video generation studios have been removed from the app — if asked to generate images/videos, explain politely that those were removed and point them to the available features.",
+    "BUILT-IN STUDIOS RULE: Regular text chat, sending photos in normal chat for you to see and discuss, and the Live Voice Circle are FREE for everyone. Paid features (1-month 30-day subscription via Etisalat Cash, auto-locking on expiry) include: PDF file reading/analysis, Interactive Characters, App Builder, Website Builder, 5K Game Studio, and Homework & Exam Tutor inside the side menu (القائمة). Note: Image/Video/Song generation and WhatsApp/Facebook Auto-Reply have been removed from the app — if asked about them, explain politely that they were removed and point them to the available features.",
     langRule,
   ].join("\n");
 
@@ -324,8 +326,9 @@ async function createApp() {
   };
 
   const MAX_PDF_BYTES = 20 * 1024 * 1024; // 20 MB decoded limit
+  const MAX_IMAGE_BYTES = 10 * 1024 * 1024; // 10 MB decoded limit
 
-  // Streaming Chat (Free: Text + Image Analysis | Paid 30-day plan: PDF Analysis)
+  // Streaming Chat (Free: Text Chat + Image Viewing | Paid 30-day plan: PDF Analysis)
   app.post("/api/chat", async (req, res) => {
     const { message, history = [], language = "ar-eg", media } = req.body ?? {};
     if ((!message || typeof message !== "string" || !message.trim()) && !media?.data) {
@@ -334,7 +337,7 @@ async function createApp() {
     }
 
     let cleanPdfBase64: string | null = null;
-    let cleanImage: { mimeType: string; data: string } | null = null;
+    let cleanImage: { mimeType: "image/jpeg" | "image/png" | "image/webp"; data: string } | null = null;
 
     if (media?.data) {
       if (media.kind === "pdf") {
@@ -359,22 +362,34 @@ async function createApp() {
         }
         cleanPdfBase64 = rawB64;
       } else if (media.kind === "image") {
-        // Sending images in regular chat is FREE
-        const rawImgB64 = String(media.data).replace(/^data:[^;]+;base64,/i, "").replace(/\s+/g, "");
-        if (!/^[A-Za-z0-9+/=]+$/.test(rawImgB64) || rawImgB64.length < 16) {
+        const rawB64 = String(media.data).replace(/^data:[^;]+;base64,/i, "").replace(/\s+/g, "");
+        if (!/^[A-Za-z0-9+/=]+$/.test(rawB64) || rawB64.length < 16) {
           res.status(400).json({ error: "الصورة المرفقة غير صالحة." });
           return;
         }
-        const imgBuf = Buffer.from(rawImgB64, "base64");
-        if (imgBuf.length > 15 * 1024 * 1024) {
-          res.status(400).json({ error: "حجم الصورة كبير جداً (الحد الأقصى 15 ميجابايت)." });
+        const imgBuf = Buffer.from(rawB64, "base64");
+        if (imgBuf.length > MAX_IMAGE_BYTES) {
+          res.status(400).json({ error: "حجم الصورة كبير جداً (الحد الأقصى 10 ميجابايت)." });
           return;
         }
-        const mimeRaw = String(media.mimeType || "image/jpeg").toLowerCase();
-        const safeMime = /^image\/(jpeg|jpg|png|webp|gif)$/.test(mimeRaw) ? mimeRaw : "image/jpeg";
-        cleanImage = { mimeType: safeMime, data: rawImgB64 };
+        const isJpeg = imgBuf[0] === 0xff && imgBuf[1] === 0xd8 && imgBuf[2] === 0xff;
+        const isPng = imgBuf[0] === 0x89 && imgBuf[1] === 0x50 && imgBuf[2] === 0x4e && imgBuf[3] === 0x47;
+        const isWebp =
+          imgBuf.length >= 12 &&
+          imgBuf.subarray(0, 4).toString("ascii") === "RIFF" &&
+          imgBuf.subarray(8, 12).toString("ascii") === "WEBP";
+        if (!isJpeg && !isPng && !isWebp) {
+          res.status(400).json({ error: "يرجى اختيار صورة بصيغة JPG أو PNG أو WebP." });
+          return;
+        }
+        const detectedMime: "image/jpeg" | "image/png" | "image/webp" = isPng
+          ? "image/png"
+          : isWebp
+          ? "image/webp"
+          : "image/jpeg";
+        cleanImage = { mimeType: detectedMime, data: rawB64 };
       } else {
-        res.status(400).json({ error: "يمكنك إرسال صور (مجاناً) أو ملفات PDF (للمشتركين) فقط — تم إزالة الفيديوهات." });
+        res.status(410).json({ error: "تم إزالة ميزة الفيديوهات والأغاني — يمكنك إرسال نص أو صورة في الشات العادي مجاناً، أو ملفات PDF للمشتركين." });
         return;
       }
     }
@@ -405,9 +420,9 @@ async function createApp() {
       const promptText =
         typeof message === "string" && message.trim()
           ? message.trim()
-          : cleanPdfBase64
-          ? "اقرأ ملف PDF ده بالكامل ولخصه واشرح محتواه بدقة ووضوح."
-          : "قم بتحليل هذه الصورة واشرح ما فيها بالتفصيل.";
+          : cleanImage
+          ? "شوف الصورة دي واشرحلي اللي فيها بالتفصيل ووضوح."
+          : "اقرأ ملف PDF ده بالكامل ولخصه واشرح محتواه بدقة ووضوح.";
 
       const inputPayload = cleanPdfBase64
         ? [
@@ -1283,6 +1298,7 @@ async function createApp() {
       mode = "solve",
       language = "ar",
       media,
+      history = [],
     } = req.body ?? {};
     if ((!question || typeof question !== "string" || !question.trim()) && !media?.data) {
       res.status(400).json({ error: "يرجى كتابة السؤال أو رفع صورة الواجب/الامتحان." });
@@ -1310,6 +1326,15 @@ async function createApp() {
           ? "Act as a brilliant, encouraging tutor. Explain the topic from scratch in easy crystal-clear steps, give 2 worked examples, list key rules/formulas to memorize, and add 2 quick memory tricks."
           : "Solve the homework question accurately step-by-step, verify all math/logic, explain WHY each step works, and clearly highlight the Final Answer at the end.";
 
+      const recentHistory = Array.isArray(history)
+        ? history
+            .slice(-8)
+            .map((h: { role?: string; text?: string }) =>
+              `${h?.role === "user" ? "Student" : "Tutor"}: ${String(h?.text ?? "").slice(0, 600)}`
+            )
+            .join("\n")
+        : "";
+
       const homeworkSystem = [
         "You are STiMAi Genius Homework & Exam Tutor (المعلم العبقري للواجب والمذاكرة وحل الامتحانات).",
         "MANDATORY IDENTITY: If asked who made you, say: 'اللي صممني وعملني هو مهند حسين حسن'.",
@@ -1319,7 +1344,10 @@ async function createApp() {
           ? "Write clearly in easy friendly Arabic (Egyptian-friendly explanations with accurate standard academic terms/formulas)."
           : `Write clearly in ${language}.`,
         "Use clean headings, bullet points, and numbered steps so the student can read and memorize easily.",
-      ].join("\n\n");
+        recentHistory ? `CONVERSATION SO FAR:\n${recentHistory}` : "",
+      ]
+        .filter(Boolean)
+        .join("\n\n");
 
       const promptText =
         typeof question === "string" && question.trim()
@@ -1428,214 +1456,9 @@ async function createApp() {
     }
   });
 
-  // AI Song Composer endpoint (full lyrics + playable MIDI melody, chords, bass & drum arrangement)
-  app.post("/api/compose-song", requirePaidAccess, async (req, res) => {
-    const { prompt = "", style = "egyptian_pop", mood = "happy", language = "ar" } = req.body ?? {};
-    if (!prompt || typeof prompt !== "string" || !prompt.trim()) {
-      res.status(400).json({ error: "يرجى كتابة فكرة أو كلمات الأغنية المطلوبة." });
-      return;
-    }
-
-    try {
-      const composeSystem = [
-        "You are STiMAi Hit Songwriter & Music Producer.",
-        "Compose a catchy, musical, genuinely harmonious song with FULL lyrics AND a playable musical arrangement.",
-        "Return strict JSON matching the schema:",
-        "- title: catchy short song title.",
-        "- style: musical style label.",
-        "- mood: mood label.",
-        "- bpm: integer between 76 and 140 matching the style (e.g. shaabi/pop ~112–128, ballad/tarab ~78–92, rap/trap ~90–105, electronic ~122–136).",
-        "- key: musical key like 'Am', 'Dm', 'Cm', 'Em', 'G', 'F'.",
-        "- lyrics: catchy, poetic, rhythmic song lyrics (6 to 8 short singable lines total) with labeled sections ([المقطع], [الكورس]) — keep it clean, positive, and easy to sing in ~15–20 seconds.",
-        "- chords: array of exactly 4 chords (each chord is an array of 3–4 MIDI note numbers between 48 and 72 that harmonize beautifully in the chosen key).",
-        "- bassLine: array of 4 MIDI bass note numbers (between 33 and 48), matching the root of each of the 4 chords.",
-        "- melody: array of 16 to 32 notes ({ midi: integer 60–81 strictly inside the key scale, beat: number from 0 to 15.75, dur: number 0.25 to 1.5 }) forming a memorable, singable 4-bar (16-beat) hook that loops smoothly.",
-        "- kick: array of exactly 16 numbers (0 or 1) for a 16-step drum bar.",
-        "- snare: array of exactly 16 numbers (0 or 1) for a 16-step drum bar.",
-        "- hihat: array of exactly 16 numbers (0 or 1) for a 16-step drum bar.",
-        language.startsWith("ar")
-          ? "Write title and lyrics in beautiful rhythmic Egyptian Arabic / Arabic."
-          : `Write title and lyrics in ${language}.`,
-      ].join("\n");
-
-      const interaction = await ai.interactions.create({
-        model: "gemini-3.5-flash-lite",
-        input: `Song idea: ${prompt.trim()}\nStyle: ${style}\nMood: ${mood}`,
-        system_instruction: composeSystem,
-        generation_config: { thinking_level: "minimal" },
-        store: false,
-        response_format: {
-          type: "text",
-          mime_type: "application/json",
-          schema: {
-            type: "object",
-            properties: {
-              title: { type: "string" },
-              style: { type: "string" },
-              mood: { type: "string" },
-              bpm: { type: "integer" },
-              key: { type: "string" },
-              lyrics: { type: "string" },
-              chords: {
-                type: "array",
-                items: { type: "array", items: { type: "integer" } },
-              },
-              bassLine: { type: "array", items: { type: "integer" } },
-              melody: {
-                type: "array",
-                items: {
-                  type: "object",
-                  properties: {
-                    midi: { type: "integer" },
-                    beat: { type: "number" },
-                    dur: { type: "number" },
-                  },
-                  required: ["midi", "beat", "dur"],
-                },
-              },
-              kick: { type: "array", items: { type: "integer" } },
-              snare: { type: "array", items: { type: "integer" } },
-              hihat: { type: "array", items: { type: "integer" } },
-            },
-            required: [
-              "title",
-              "style",
-              "mood",
-              "bpm",
-              "key",
-              "lyrics",
-              "chords",
-              "bassLine",
-              "melody",
-              "kick",
-              "snare",
-              "hihat",
-            ],
-          },
-        },
-      });
-
-      const parsed = JSON.parse(interaction.output_text?.trim() || "{}");
-      res.json(parsed);
-    } catch (err) {
-      res.status(500).json({ error: extractApiErrorMessage(err) });
-    }
-  });
-
-  // Free-tier Gemini TTS Vocal Track generator (performs song lyrics expressively to mix over the beat)
-  app.post("/api/song-vocals", requirePaidAccess, async (req, res) => {
-    const {
-      lyrics = "",
-      style = "egyptian_pop",
-      mood = "energetic",
-      voiceGender = "male",
-      language = "ar",
-    } = req.body ?? {};
-
-    if (!lyrics || typeof lyrics !== "string" || !lyrics.trim()) {
-      res.status(400).json({ error: "لا توجد كلمات لتحويلها لغناء." });
-      return;
-    }
-
-    // Strip section markers like [الكورس] so the singer never reads bracket labels aloud
-    // Keep lyrics punchy (~560 chars max) so vocal generation finishes in ~6-12 seconds on mobile
-    const stripped = lyrics
-      .replace(/\[[^\]]+\]/g, "\n")
-      .replace(/\([^\)]+\)/g, " ")
-      .replace(/\n{3,}/g, "\n\n")
-      .trim();
-    const lines = stripped
-      .split(/\r?\n/)
-      .map((l) => l.trim())
-      .filter(Boolean);
-    let cleanLyrics = "";
-    for (const line of lines) {
-      if ((cleanLyrics + "\n" + line).length > 560 && cleanLyrics.length > 0) break;
-      cleanLyrics = cleanLyrics ? `${cleanLyrics}\n${line}` : line;
-    }
-    cleanLyrics = cleanLyrics.slice(0, 560).trim();
-
-    if (!cleanLyrics) {
-      res.status(400).json({ error: "الكلمات فارغة بعد التنظيف." });
-      return;
-    }
-
-    const styleHints: Record<string, string> = {
-      egyptian_pop: "warm upbeat Egyptian pop vocalist, melodic rhythmic phrasing, joyful energetic tone",
-      shaabi: "bold energetic Egyptian shaabi vocalist, punchy rhythmic delivery, festive hype",
-      tarab: "soulful emotional Arabic tarab singer, rich melodic vibrato, passionate slow phrasing",
-      rap: "confident rhythmic hip-hop MC, crisp tight flow on the beat, energetic delivery",
-      electronic: "modern sleek club pop vocalist, catchy bright melodic phrasing",
-      acoustic: "intimate warm acoustic singer, gentle heartfelt melodic delivery",
-    };
-    const persona =
-      styleHints[String(style)] || styleHints.egyptian_pop;
-    const voice = voiceGender === "female" ? "Aoede" : "Puck";
-    const langHint = String(language).startsWith("ar")
-      ? "Egyptian Arabic"
-      : String(language);
-    const vocalPrompt = `[Perform this as a ${persona}. Mood: ${mood}. Sing/deliver the lyrics rhythmically with clear musical cadence and feeling in ${langHint}. Do not read any instructions.]\n\n${cleanLyrics}`;
-
-    const runWithTimeout = async <T,>(promise: Promise<T>, ms: number): Promise<T> => {
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      try {
-        return await Promise.race([
-          promise,
-          new Promise<T>((_, reject) => {
-            timer = setTimeout(() => reject(new Error("TTS timeout")), ms);
-          }),
-        ]);
-      } finally {
-        if (timer) clearTimeout(timer);
-      }
-    };
-
-    try {
-      const r = await runWithTimeout(
-        ttsAi.interactions.create({
-          model: "gemini-3.8-flash-tts",
-          input: vocalPrompt,
-          response_format: { type: "audio" },
-          generation_config: { speech_config: [{ voice }] },
-          store: false,
-        }),
-        18000
-      );
-      const out = r.output_audio;
-      if (!out?.data) {
-        throw new Error("Empty vocal audio");
-      }
-      res.json({
-        audioBase64: out.data,
-        mimeType: out.mime_type || "audio/wav",
-        voice,
-      });
-    } catch {
-      // Fallback to fast lite TTS model
-      try {
-        const r2 = await runWithTimeout(
-          ttsAi.interactions.create({
-            model: "gemini-3.8-flash-lite-tts",
-            input: cleanLyrics,
-            response_format: { type: "audio" },
-            generation_config: { speech_config: [{ voice }] },
-            store: false,
-          }),
-          18000
-        );
-        const out2 = r2.output_audio;
-        if (!out2?.data) {
-          throw new Error("تعذر توليد صوت الغناء حالياً.");
-        }
-        res.json({
-          audioBase64: out2.data,
-          mimeType: out2.mime_type || "audio/wav",
-          voice,
-        });
-      } catch (err2) {
-        res.status(500).json({ error: extractApiErrorMessage(err2) });
-      }
-    }
+  // AI Song Studio removed per user request
+  app.all(["/api/compose-song", "/api/song-vocals"], (_req, res) => {
+    res.status(410).json({ error: "تم إزالة ميزة الأغاني من التطبيق." });
   });
 
   // Consent-Gated WhatsApp & Facebook Auto-Reply System
@@ -1902,223 +1725,20 @@ async function createApp() {
     };
   };
 
-  app.get("/api/social-status", (req, res) => {
-    const ownerHash = hashOwnerToken(req.query.ownerToken);
-    if (!ownerHash) {
-      res.status(400).json({ error: "Invalid session token." });
-      return;
+  // Customer-facing Meta WhatsApp/Social auto-reply routes removed because Meta access token is expired (error 190).
+  app.all(
+    [
+      "/api/social-status",
+      "/api/social-config",
+      "/api/social-updates",
+      "/api/social-updates/delete",
+      "/api/social-disconnect",
+      "/api/social-preview-reply",
+    ],
+    (_req, res) => {
+      res.status(410).json({ error: "تم إزالة ميزة الربط التلقائي لواتساب وفيسبوك لعدم صلاحية تصريح Meta حالياً." });
     }
-    const cfg = socialConfigStore.get(ownerHash) || getDefaultSocialConfig(ownerHash);
-    const metaConnected = {
-      whatsappServerReady: Boolean(
-        process.env.WHATSAPP_ACCESS_TOKEN && process.env.WHATSAPP_PHONE_NUMBER_ID
-      ),
-      facebookServerReady: Boolean(process.env.FACEBOOK_PAGE_ACCESS_TOKEN),
-      instagramServerReady: Boolean(
-        process.env.INSTAGRAM_ACCESS_TOKEN || process.env.FACEBOOK_PAGE_ACCESS_TOKEN
-      ),
-      twitterServerReady: Boolean(process.env.TWITTER_BEARER_TOKEN),
-      webhookVerifyReady: Boolean(process.env.META_VERIFY_TOKEN),
-    };
-    const envBase = (process.env.APP_URL || "").trim().replace(/\/+$/, "");
-    const fwdProto = String(req.headers["x-forwarded-proto"] || req.protocol || "https")
-      .split(",")[0]
-      .trim();
-    const fwdHost = String(req.headers["x-forwarded-host"] || req.get("host") || "localhost:3000")
-      .split(",")[0]
-      .trim();
-    const isLocalHost = /^(localhost|127\.0\.0\.1)(:|$)/i.test(fwdHost);
-    const resolvedBase =
-      /^https?:\/\//i.test(envBase) && !envBase.includes("MY_APP_URL")
-        ? envBase
-        : `${isLocalHost ? fwdProto : "https"}://${fwdHost}`;
-    res.json({
-      config: serializePublicSocialConfig(cfg),
-      metaConnected,
-      webhookUrl: `${resolvedBase}/api/social-webhook`,
-    });
-  });
-
-  app.post("/api/social-config", requirePaidAccess, (req, res) => {
-    const {
-      ownerToken,
-      consentAccepted,
-      whatsappEnabled,
-      whatsappNumber,
-      facebookEnabled,
-      instagramEnabled,
-      twitterEnabled,
-      replyTone,
-      businessName,
-      businessField,
-      customInstructions,
-      awayMessage,
-      updates,
-    } = req.body ?? {};
-    const ownerHash = hashOwnerToken(ownerToken);
-    if (!ownerHash) {
-      res.status(400).json({ error: "Invalid session token." });
-      return;
-    }
-    const prev = socialConfigStore.get(ownerHash) || getDefaultSocialConfig(ownerHash);
-    const approved = Boolean(consentAccepted);
-    const cleanBusinessField =
-      typeof businessField === "string"
-        ? businessField.trim().slice(0, 400)
-        : prev.businessField.trim();
-    const rawWaNum =
-      typeof whatsappNumber === "string"
-        ? whatsappNumber.replace(/[^\d+]/g, "").slice(0, 20)
-        : prev.whatsappNumber;
-    if (rawWaNum) {
-      const normalizedWa = toWhatsAppE164(rawWaNum);
-      if (!normalizedWa) {
-        res.status(400).json({
-          error: "اكتب رقم واتساب صحيح بكود الدولة أو رقم مصري (مثال: 010xxxxxxxx أو 2010xxxxxxxx).",
-        });
-        return;
-      }
-    }
-    const canActivate = approved && cleanBusinessField.length > 0;
-
-    // Strict onboarding & consent gate: auto-reply CANNOT be enabled without BOTH consent AND business field
-    const next: SocialReplyConfig = {
-      ownerHash,
-      consentAccepted: approved,
-      consentAt: approved ? prev.consentAt || Date.now() : null,
-      whatsappEnabled: canActivate ? Boolean(whatsappEnabled) : false,
-      whatsappNumber: rawWaNum,
-      facebookEnabled: canActivate ? Boolean(facebookEnabled) : false,
-      instagramEnabled: canActivate ? Boolean(instagramEnabled) : false,
-      twitterEnabled: canActivate ? Boolean(twitterEnabled) : false,
-      replyTone:
-        replyTone === "professional" || replyTone === "sales" || replyTone === "brief"
-          ? replyTone
-          : "friendly",
-      businessName:
-        typeof businessName === "string"
-          ? businessName.trim().slice(0, 80)
-          : prev.businessName,
-      businessField: cleanBusinessField,
-      customInstructions:
-        typeof customInstructions === "string"
-          ? customInstructions.trim().slice(0, 800)
-          : prev.customInstructions,
-      awayMessage:
-        typeof awayMessage === "string"
-          ? awayMessage.trim().slice(0, 300)
-          : prev.awayMessage,
-      updates: Array.isArray(updates) ? normalizeSocialUpdates(updates) : prev.updates,
-      updatedAt: Date.now(),
-    };
-    socialConfigStore.set(ownerHash, next);
-    persistSocialConfigs();
-    res.json({
-      ok: true,
-      activationBlockedReason:
-        approved && !cleanBusinessField.length ? "business_field_required" : null,
-      config: serializePublicSocialConfig(next),
-    });
-  });
-
-  app.post("/api/social-updates", requirePaidAccess, (req, res) => {
-    const { ownerToken, text } = req.body ?? {};
-    const ownerHash = hashOwnerToken(ownerToken);
-    if (!ownerHash) {
-      res.status(400).json({ error: "Invalid session token." });
-      return;
-    }
-    const cleanText = typeof text === "string" ? text.trim().slice(0, 300) : "";
-    if (!cleanText) {
-      res.status(400).json({ error: "يرجى كتابة نص التحديث أو العرض أولاً." });
-      return;
-    }
-    const prev = socialConfigStore.get(ownerHash) || getDefaultSocialConfig(ownerHash);
-    const newItem: SocialUpdateItem = {
-      id: `upd_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
-      text: cleanText,
-      createdAt: Date.now(),
-    };
-    const next: SocialReplyConfig = {
-      ...prev,
-      updates: [newItem, ...prev.updates].slice(0, 30),
-      updatedAt: Date.now(),
-    };
-    socialConfigStore.set(ownerHash, next);
-    persistSocialConfigs();
-    res.json({ ok: true, update: newItem, updates: next.updates });
-  });
-
-  app.post("/api/social-updates/delete", requirePaidAccess, (req, res) => {
-    const { ownerToken, id } = req.body ?? {};
-    const ownerHash = hashOwnerToken(ownerToken);
-    if (!ownerHash) {
-      res.status(400).json({ error: "Invalid session token." });
-      return;
-    }
-    const cleanId = typeof id === "string" ? id.trim() : "";
-    const prev = socialConfigStore.get(ownerHash) || getDefaultSocialConfig(ownerHash);
-    const next: SocialReplyConfig = {
-      ...prev,
-      updates: prev.updates.filter((u) => u.id !== cleanId),
-      updatedAt: Date.now(),
-    };
-    socialConfigStore.set(ownerHash, next);
-    persistSocialConfigs();
-    res.json({ ok: true, updates: next.updates });
-  });
-
-  app.post("/api/social-disconnect", requirePaidAccess, (req, res) => {
-    const ownerHash = hashOwnerToken(req.body?.ownerToken);
-    if (!ownerHash) {
-      res.status(400).json({ error: "Invalid session token." });
-      return;
-    }
-    socialConfigStore.delete(ownerHash);
-    persistSocialConfigs();
-    res.json({ ok: true });
-  });
-
-  app.post("/api/social-preview-reply", requirePaidAccess, async (req, res) => {
-    const { ownerToken, platform = "whatsapp", message = "", language = "ar" } = req.body ?? {};
-    const ownerHash = hashOwnerToken(ownerToken);
-    if (!ownerHash) {
-      res.status(400).json({ error: "Invalid session token." });
-      return;
-    }
-    if (!message || typeof message !== "string" || !message.trim()) {
-      res.status(400).json({ error: "يرجى كتابة رسالة تجريبية." });
-      return;
-    }
-    const cfg = socialConfigStore.get(ownerHash) || getDefaultSocialConfig(ownerHash);
-    if (!cfg.consentAccepted) {
-      res.status(403).json({ error: "يجب الموافقة أولاً على تفعيل الرد التلقائي." });
-      return;
-    }
-    if (!cfg.businessField.trim()) {
-      res
-        .status(400)
-        .json({ error: "من فضلك اخبر الذكاء الاصطناعي أولاً أنت شغال إيه قبل تجربة الرد." });
-      return;
-    }
-    try {
-      const normalizedPlatform: SocialPlatformId =
-        platform === "facebook" ||
-        platform === "instagram" ||
-        platform === "twitter"
-          ? platform
-          : "whatsapp";
-      const result = await generateSocialReplyText(
-        message.trim(),
-        cfg,
-        normalizedPlatform,
-        language
-      );
-      res.json(result);
-    } catch (err) {
-      res.status(500).json({ error: extractApiErrorMessage(err) });
-    }
-  });
+  );
 
   // --------------------------------------------------------------------------
   // Etisalat Cash (e& money) Payment & Subscription Hub (Server-Verified, All Governorates)
@@ -2181,6 +1801,11 @@ async function createApp() {
     whatsappSent?: boolean;
     whatsappSentAt?: number;
     whatsappError?: string;
+    emailSent?: boolean;
+    emailSentAt?: number;
+    emailError?: string;
+    gmailSent?: boolean;
+    gmailSentAt?: number;
     note: string;
     status: "pending" | "approved" | "rejected" | "cancelled";
     adminNote?: string;
@@ -2312,8 +1937,8 @@ async function createApp() {
       id: "vip_all",
       titleAr: "الباقة الكاملة VIP (شهر واحد)",
       titleEn: "Complete VIP Bundle (1 Month)",
-      descAr: "جميع المميزات المدفوعة: ملفات PDF + الشخصيات + التطبيقات + المواقع + الألعاب + الواجب والمذاكرة + الأغاني + خدمة العملاء وربط واتساب وفيسبوك (شهر واحد ثم يقفل تلقائياً) — الدردشة الكتابية وإرسال الصور والدائرة الصوتية مجاناً",
-      descEn: "All paid features: PDF + Characters + Apps + Websites + Games + Homework + Songs + WhatsApp/Facebook Auto-Reply (1 month, auto-locks on expiry) — text chat, images & voice circle stay free",
+      descAr: "جميع المميزات المدفوعة: ملفات PDF + الشخصيات + التطبيقات + المواقع + الألعاب + الواجب والمذاكرة (شهر واحد ثم يقفل تلقائياً) — الدردشة الكتابية والدائرة الصوتية مجاناً",
+      descEn: "All paid features: PDF + Characters + Apps + Websites + Games + Homework (1 month, auto-locks on expiry) — text chat & voice circle stay free",
       priceEgp: 40,
       durationDays: 30,
       unlocks: [
@@ -2321,8 +1946,6 @@ async function createApp() {
         "app_builder",
         "website_builder",
         "game_builder",
-        "social_auto_reply",
-        "songs",
         "pdf_chat",
       ],
     },
@@ -2432,8 +2055,13 @@ async function createApp() {
     }
   };
 
+  const toAsciiDigits = (val: string): string =>
+    String(val || "")
+      .replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 0x0660))
+      .replace(/[۰-۹]/g, (d) => String(d.charCodeAt(0) - 0x06f0));
+
   const normalizeEgyptPhoneForMap = (val: string): string => {
-    const digits = String(val || "").replace(/\D/g, "");
+    const digits = toAsciiDigits(val).replace(/\D/g, "");
     if (digits.startsWith("0020") && digits.length === 14) return `0${digits.slice(4)}`;
     if (digits.startsWith("20") && digits.length === 12) return `0${digits.slice(2)}`;
     return digits;
@@ -2454,8 +2082,8 @@ async function createApp() {
   const getMerchantEtisalatNumber = (): string => {
     const raw = (process.env.ETISALAT_CASH_NUMBER || process.env.VODAFONE_CASH_NUMBER || "").trim();
     if (/^01[0125]\d{8}$/.test(raw)) return raw;
-    // Server-side receiving Etisalat Cash (e& money) wallet number (completely hidden from UI)
-    return "01112134989";
+    // Server-side receiving Etisalat Cash (e& money) wallet number
+    return "01100856864";
   };
 
   const getAdminWhatsAppE164 = (): string => {
@@ -2464,7 +2092,33 @@ async function createApp() {
       const norm = toWhatsAppE164(configured);
       if (norm) return norm;
     }
+    // Owner WhatsApp number that receives payment confirmation messages
     return toWhatsAppE164("01112134989");
+  };
+
+  const APP_SETTINGS_FILE = path.join(DATA_DIR, "app-settings.json");
+  let ownerCodeExportHidden = false;
+  try {
+    if (fs.existsSync(APP_SETTINGS_FILE)) {
+      const parsed = JSON.parse(fs.readFileSync(APP_SETTINGS_FILE, "utf8")) as {
+        ownerCodeExportHidden?: boolean;
+      };
+      ownerCodeExportHidden = Boolean(parsed?.ownerCodeExportHidden);
+    }
+  } catch {
+    ownerCodeExportHidden = false;
+  }
+  const persistAppSettings = () => {
+    try {
+      fs.mkdirSync(DATA_DIR, { recursive: true });
+      fs.writeFileSync(
+        APP_SETTINGS_FILE,
+        JSON.stringify({ ownerCodeExportHidden }, null, 2),
+        "utf8"
+      );
+    } catch {
+      // Ignore write error
+    }
   };
 
   const isWhatsAppCloudConfigured = (): boolean =>
@@ -2498,19 +2152,34 @@ async function createApp() {
   const hashNormalized = (val: string): Buffer =>
     crypto.createHash("sha256").update(val, "utf8").digest();
 
-  const isOwnerFreeMatch = (name: string, phone: string): boolean => {
-    const configuredName = (process.env.OWNER_FREE_NAME || "").trim() || "مهند حسين حسن علي نجم";
-    const configuredPhone = (process.env.OWNER_FREE_PHONE || "").trim() || "01112134989";
-    if (!configuredName || !configuredPhone) return false;
+  const matchesOwnerPair = (
+    name: string,
+    phone: string,
+    expectedName: string,
+    expectedPhone: string
+  ): boolean => {
+    if (!expectedName || !expectedPhone) return false;
     const nameMatch = crypto.timingSafeEqual(
       hashNormalized(normalizeArabicName(name)),
-      hashNormalized(normalizeArabicName(configuredName))
+      hashNormalized(normalizeArabicName(expectedName))
     );
     const phoneMatch = crypto.timingSafeEqual(
       hashNormalized(normalizeEgyptPhone(phone)),
-      hashNormalized(normalizeEgyptPhone(configuredPhone))
+      hashNormalized(normalizeEgyptPhone(expectedPhone))
     );
     return nameMatch && phoneMatch;
+  };
+
+  const isOwnerFreeMatch = (name: string, phone: string): boolean => {
+    const envName = (process.env.OWNER_FREE_NAME || "").trim();
+    const envPhone = (process.env.OWNER_FREE_PHONE || "").trim();
+    if (envName && envPhone && matchesOwnerPair(name, phone, envName, envPhone)) {
+      return true;
+    }
+    return (
+      matchesOwnerPair(name, phone, "مهند حسين حسن", "01112134986") ||
+      matchesOwnerPair(name, phone, "مهند حسين حسن علي نجم", "01112134989")
+    );
   };
 
   const getPublicAccount = (acc: AccountRecord) => ({
@@ -2709,32 +2378,260 @@ async function createApp() {
     "app_builder",
     "website_builder",
     "game_builder",
-    "social_auto_reply",
-    "songs",
     "pdf_chat",
   ];
 
-  const sanitizePublicRequest = (r: PaymentRequestRecord, ownerKey?: string) => ({
-    id: r.id,
-    shortCode: r.shortCode || r.id.slice(-6).toUpperCase(),
-    ownerHash: ownerKey || r.ownerHash,
-    buyerName: r.buyerName || "",
-    buyerPhone: r.buyerPhone || "",
-    planId: r.planId,
-    durationId: r.durationId || "month_1",
-    durationDays: r.durationDays || 30,
-    amountEgp: r.amountEgp,
-    senderPhone: r.senderPhone,
-    transactionRef: r.transactionRef,
-    hasReceipt: Boolean(r.receiptFile),
-    receiptUrl: r.receiptFile ? `/api/payments/receipt/${encodeURIComponent(r.receiptFile)}` : "",
-    whatsappSent: Boolean(r.whatsappSent),
-    note: r.note,
-    status: r.status,
-    adminNote: r.adminNote || "",
-    createdAt: r.createdAt,
-    updatedAt: r.updatedAt,
-  });
+  const buildBuyerSafeInvoice = (r: PaymentRequestRecord) => {
+    const shortCode = r.shortCode || r.id.slice(-6).toUpperCase();
+    const ownerEmail = getOwnerNotifyEmail();
+    const invoiceText = [
+      "🧾 فاتورة دفع جديدة — STiMAi",
+      `كود الطلب: #${shortCode}`,
+      `هل تريد الموافقة على: ${r.buyerName || "مشتري STiMAi"}؟`,
+      `رقم الكاش / المحفظة: ${r.senderPhone}`,
+      `رقم المشتري: ${r.buyerPhone || r.senderPhone}`,
+      `المبلغ: ${r.amountEgp} ج.م`,
+      `المدة: شهر واحد (${r.durationDays || 30} يوم)`,
+      `رقم العملية / الإيصال: ${r.transactionRef}`,
+      r.note ? `ملاحظة: ${r.note}` : "",
+      r.receiptFile ? "📎 تم إرفاق صورة الفاتورة مع الطلب." : "",
+      `التاريخ: ${new Date(r.createdAt).toLocaleString("ar-EG")}`,
+    ]
+      .filter(Boolean)
+      .join("\n");
+    const mailtoInvoiceUrl = ownerEmail
+      ? `mailto:${ownerEmail}?subject=${encodeURIComponent(
+          `هل تريد الموافقة على ${r.buyerName || "مشتري STiMAi"}؟ — STiMAi (${r.amountEgp} ج.م) #${shortCode}`
+        )}&body=${encodeURIComponent(invoiceText)}`
+      : "";
+    return { shortCode, invoiceText, mailtoInvoiceUrl };
+  };
+
+  const isAutoEmailConfigured = (): boolean => {
+    const resendKey = (process.env.RESEND_API_KEY || "").trim();
+    if (resendKey) return true;
+    const pass = (process.env.GMAIL_APP_PASSWORD || process.env.SMTP_PASS || "").trim();
+    const user = (process.env.SMTP_USER || getOwnerNotifyEmail()).trim();
+    return Boolean(pass && user);
+  };
+
+  const buildOwnerApprovalEmailHtml = (
+    target: PaymentRequestRecord,
+    baseUrl: string,
+    targetOwnerKey: string,
+    hasInlineCidImage: boolean
+  ): { subjectText: string; htmlBody: string; actionUrl: string; receiptImgUrl: string } => {
+    const exp = Date.now() + 72 * 60 * 60 * 1000;
+    const sig = signPaymentValue(`action:${targetOwnerKey}:${target.id}:${exp}`);
+    const actionUrl = `${baseUrl}/api/payments/action?owner=${encodeURIComponent(
+      targetOwnerKey
+    )}&id=${encodeURIComponent(target.id)}&exp=${exp}&sig=${encodeURIComponent(sig)}`;
+    const receiptImgUrl = target.receiptFile
+      ? buildReceiptSignedUrl(baseUrl, target.receiptFile)
+      : "";
+    const buyerName = (target.buyerName || "مشتري STiMAi").trim();
+    const shortCode = target.shortCode || target.id.slice(-6).toUpperCase();
+    const subjectText = `هل تريد الموافقة على ${buyerName}؟ — طلب دفع STiMAi (${target.amountEgp} ج.م) #${shortCode}`;
+
+    const receiptBlock = hasInlineCidImage
+      ? `<div style="margin:16px 0;text-align:center;">
+          <p style="margin:0 0 8px;font-size:13px;color:#94a3b8;font-weight:700;">صورة الفاتورة / الإيصال:</p>
+          <img src="cid:receipt_img" alt="صورة الفاتورة" style="max-width:100%;max-height:460px;border-radius:12px;border:1px solid #334155;" />
+          ${
+            receiptImgUrl
+              ? `<p style="margin:8px 0 0;"><a href="${escapeHtmlServer(
+                  receiptImgUrl
+                )}" style="color:#38bdf8;font-size:12px;">فتح صورة الفاتورة بالحجم الكامل</a></p>`
+              : ""
+          }
+        </div>`
+      : receiptImgUrl
+      ? `<div style="margin:16px 0;">
+          <p style="margin:0 0 8px;font-size:13px;color:#94a3b8;font-weight:700;">صورة الفاتورة / الإيصال:</p>
+          <a href="${escapeHtmlServer(
+            receiptImgUrl
+          )}" style="display:inline-block;padding:10px 16px;border-radius:10px;background:#1e293b;border:1px solid #38bdf8;color:#7dd3fc;font-weight:700;text-decoration:none;font-size:13px;">اضغط لعرض صورة الفاتورة</a>
+        </div>`
+      : "";
+
+    const htmlBody = `<!doctype html>
+<html lang="ar" dir="rtl">
+<body style="margin:0;padding:20px;background:#030408;color:#f1f5f9;font-family:system-ui,-apple-system,Segoe UI,sans-serif;">
+  <div style="max-width:520px;margin:0 auto;background:#0b1020;border:1px solid rgba(56,189,248,.45);border-radius:18px;padding:24px;">
+    <h2 style="margin:0 0 8px;color:#38bdf8;font-size:20px;">هل تريد الموافقة على ${escapeHtmlServer(buyerName)}؟</h2>
+    <p style="margin:0 0 16px;font-size:13px;color:#94a3b8;line-height:1.6;">
+      وصل طلب دفع جديد من تطبيق <strong style="color:#f8fafc;">STiMAi</strong>. إذا وافقت، تشتغل كل مميزات التطبيق عند المشتري فوراً لمدة شهر واحد (30 يوم).
+    </p>
+    <div style="background:#05070e;border:1px solid rgba(255,255,255,.12);border-radius:14px;padding:16px;font-size:14px;color:#e2e8f0;line-height:2;">
+      <div><strong style="color:#94a3b8;">الاسم:</strong> ${escapeHtmlServer(buyerName)}</div>
+      <div><strong style="color:#94a3b8;">رقم الكاش / المحفظة:</strong> <span dir="ltr" style="color:#34d399;font-weight:800;font-size:15px;">${escapeHtmlServer(target.senderPhone)}</span></div>
+      <div><strong style="color:#94a3b8;">رقم المشتري:</strong> <span dir="ltr">${escapeHtmlServer(target.buyerPhone || target.senderPhone)}</span></div>
+      <div><strong style="color:#94a3b8;">المبلغ:</strong> ${escapeHtmlServer(String(target.amountEgp))} ج.م</div>
+      <div><strong style="color:#94a3b8;">المدة:</strong> شهر واحد (${escapeHtmlServer(String(target.durationDays || 30))} يوم)</div>
+      <div><strong style="color:#94a3b8;">رقم العملية:</strong> <span dir="ltr">${escapeHtmlServer(target.transactionRef)}</span></div>
+      <div><strong style="color:#94a3b8;">كود الطلب:</strong> <span dir="ltr">#${escapeHtmlServer(shortCode)}</span></div>
+      ${target.note ? `<div><strong style="color:#94a3b8;">ملاحظة:</strong> ${escapeHtmlServer(target.note)}</div>` : ""}
+    </div>
+    ${receiptBlock}
+    <div style="margin-top:20px;text-align:center;">
+      <a href="${escapeHtmlServer(
+        actionUrl
+      )}" style="display:inline-block;padding:14px 26px;border-radius:12px;background:#10b981;color:#ffffff;font-weight:800;font-size:15px;text-decoration:none;margin:4px;">نعم (موافق وتفعيل شهر) ✅</a>
+      <a href="${escapeHtmlServer(
+        actionUrl
+      )}" style="display:inline-block;padding:14px 22px;border-radius:12px;background:#ef4444;color:#ffffff;font-weight:800;font-size:15px;text-decoration:none;margin:4px;">لا (رفض) ❌</a>
+    </div>
+    <p style="margin:14px 0 0;font-size:11px;color:#64748b;text-align:center;">
+      الرابط محمي ومخصص للمالك فقط — ينتهي خلال 72 ساعة.
+    </p>
+  </div>
+</body>
+</html>`;
+
+    return { subjectText, htmlBody, actionUrl, receiptImgUrl };
+  };
+
+  const notifyOwnerViaEmail = async (
+    baseUrl: string,
+    record: PaymentRequestRecord,
+    targetOwnerKey: string,
+    receiptBuffer: Buffer | null
+  ): Promise<{ sent: boolean; error?: string }> => {
+    const toEmail = getOwnerNotifyEmail();
+    const resendKey = (process.env.RESEND_API_KEY || "").trim();
+    const smtpPass = (process.env.GMAIL_APP_PASSWORD || process.env.SMTP_PASS || "").replace(/\s+/g, "").trim();
+    const smtpHost = (process.env.SMTP_HOST || "smtp.gmail.com").trim();
+    const smtpPort = Number(process.env.SMTP_PORT) || 465;
+    const smtpUser = (process.env.SMTP_USER || toEmail).trim();
+
+    if (smtpPass && smtpUser) {
+      const hasInlineImg = Boolean(receiptBuffer && receiptBuffer.length > 0);
+      const { subjectText, htmlBody } = buildOwnerApprovalEmailHtml(
+        record,
+        baseUrl,
+        targetOwnerKey,
+        hasInlineImg
+      );
+      try {
+        const transporter = nodemailer.createTransport({
+          host: smtpHost,
+          port: smtpPort,
+          secure: smtpPort === 465,
+          auth: { user: smtpUser, pass: smtpPass },
+          connectionTimeout: 8000,
+          greetingTimeout: 8000,
+          socketTimeout: 10000,
+        });
+        const ext =
+          record.receiptMime === "image/png"
+            ? "png"
+            : record.receiptMime === "image/webp"
+            ? "webp"
+            : "jpg";
+        await transporter.sendMail({
+          from: `"STiMAi" <${smtpUser}>`,
+          to: toEmail,
+          subject: subjectText,
+          html: htmlBody,
+          ...(hasInlineImg && receiptBuffer
+            ? {
+                attachments: [
+                  {
+                    filename: `receipt_${record.shortCode || record.id}.${ext}`,
+                    content: receiptBuffer,
+                    contentType: record.receiptMime || "image/jpeg",
+                    cid: "receipt_img",
+                  },
+                ],
+              }
+            : {}),
+        });
+        return { sent: true };
+      } catch (err) {
+        console.warn("[email-notify] SMTP send failed:", err instanceof Error ? err.message : "unknown");
+        return { sent: false, error: "SMTP_SEND_FAILED" };
+      }
+    }
+
+    if (resendKey) {
+      const { subjectText, htmlBody } = buildOwnerApprovalEmailHtml(
+        record,
+        baseUrl,
+        targetOwnerKey,
+        false
+      );
+      try {
+        const fromEmail = (process.env.RESEND_FROM_EMAIL || "STiMAi <onboarding@resend.dev>").trim();
+        const ext =
+          record.receiptMime === "image/png"
+            ? "png"
+            : record.receiptMime === "image/webp"
+            ? "webp"
+            : "jpg";
+        const resp = await fetch("https://api.resend.com/emails", {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${resendKey}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            from: fromEmail,
+            to: [toEmail],
+            subject: subjectText,
+            html: htmlBody,
+            ...(receiptBuffer && receiptBuffer.length > 0
+              ? {
+                  attachments: [
+                    {
+                      filename: `receipt_${record.shortCode || record.id}.${ext}`,
+                      content: receiptBuffer.toString("base64"),
+                    },
+                  ],
+                }
+              : {}),
+          }),
+          signal: AbortSignal.timeout(9000),
+        });
+        if (!resp.ok) {
+          console.warn("[email-notify] Resend HTTP:", resp.status);
+          return { sent: false, error: `RESEND_HTTP_${resp.status}` };
+        }
+        return { sent: true };
+      } catch {
+        return { sent: false, error: "RESEND_SEND_FAILED" };
+      }
+    }
+
+    return { sent: false, error: "EMAIL_NOT_CONFIGURED" };
+  };
+
+  const sanitizePublicRequest = (r: PaymentRequestRecord, ownerKey?: string) => {
+    const inv = buildBuyerSafeInvoice(r);
+    return {
+      id: r.id,
+      shortCode: inv.shortCode,
+      ownerHash: ownerKey || r.ownerHash,
+      buyerName: r.buyerName || "",
+      buyerPhone: r.buyerPhone || "",
+      planId: r.planId,
+      durationId: r.durationId || "month_1",
+      durationDays: r.durationDays || 30,
+      amountEgp: r.amountEgp,
+      senderPhone: r.senderPhone,
+      transactionRef: r.transactionRef,
+      hasReceipt: Boolean(r.receiptFile),
+      receiptUrl: r.receiptFile ? `/api/payments/receipt/${encodeURIComponent(r.receiptFile)}` : "",
+      emailSent: Boolean(r.emailSent),
+      gmailSent: Boolean(r.gmailSent),
+      note: r.note,
+      status: r.status,
+      adminNote: r.adminNote || "",
+      invoiceText: inv.invoiceText,
+      mailtoInvoiceUrl: inv.mailtoInvoiceUrl,
+      createdAt: r.createdAt,
+      updatedAt: r.updatedAt,
+    };
+  };
 
   const buildPublicPaymentStatus = (
     ownerHash: string,
@@ -2783,9 +2680,10 @@ async function createApp() {
       plans: PAYMENT_PLANS,
       durationOptions: DURATION_OPTIONS,
       isOwnerVip,
-      whatsappAutoNotifyConfigured: isWhatsAppCloudConfigured(),
+      autoEmailConfigured: isAutoEmailConfigured(),
       merchantNumberConfigured: Boolean(merchantNumber),
-      // Keep the destination wallet number masked so it stays hidden on screen
+      // Return Etisalat Cash receiving number so buyers can copy & transfer easily (per owner request)
+      merchantNumber,
       merchantNumberMasked: maskPhoneNumber(merchantNumber),
       activeServices,
       requests,
@@ -2917,110 +2815,8 @@ async function createApp() {
     return res.ok;
   };
 
-  // Per-owner rate limit for outbound WhatsApp sends (max 10 per 10 minutes)
-  const socialWaSendHistory = new Map<string, number[]>();
-
-  app.get("/api/social-meta-check", requirePaidAccess, async (_req, res) => {
-    const token = (process.env.WHATSAPP_ACCESS_TOKEN || "").trim();
-    const phoneId = (process.env.WHATSAPP_PHONE_NUMBER_ID || "").trim();
-    if (!token || !phoneId) {
-      res.json({
-        connected: false,
-        reason: "missing_credentials",
-        message: "إعدادات Meta WhatsApp غير مضافة على الخادم بعد.",
-      });
-      return;
-    }
-    try {
-      const resp = await fetch(
-        `https://graph.facebook.com/v21.0/${encodeURIComponent(
-          phoneId
-        )}?fields=verified_name,quality_rating,code_verification_status`,
-        { headers: { Authorization: `Bearer ${token}` } }
-      );
-      const data = (await resp.json().catch(() => null)) as {
-        verified_name?: string;
-        quality_rating?: string;
-        code_verification_status?: string;
-        error?: { code?: number; message?: string };
-      } | null;
-      if (!resp.ok) {
-        res.json({
-          connected: false,
-          reason: "meta_rejected",
-          errorCode: data?.error?.code,
-          message: mapMetaWhatsAppError(data?.error?.code, String(data?.error?.message || "")),
-        });
-        return;
-      }
-      res.json({
-        connected: true,
-        verifiedName: String(data?.verified_name || "WhatsApp Business"),
-        qualityRating: String(data?.quality_rating || "UNKNOWN"),
-        verificationStatus: String(data?.code_verification_status || ""),
-      });
-    } catch {
-      res.json({
-        connected: false,
-        reason: "network_error",
-        message: "تعذر فحص الربط مع Meta حالياً.",
-      });
-    }
-  });
-
-  app.post("/api/social-send-whatsapp", requirePaidAccess, async (req, res) => {
-    const auth = getAuthenticatedAccount(req);
-    if (auth?.viaCookie && !verifyCookieCsrf(req)) {
-      res.status(403).json({ error: "Invalid request origin." });
-      return;
-    }
-    const { ownerToken, toPhone, message } = req.body ?? {};
-    const ownerHash = auth ? getAccountOwnerKey(auth.account.id) : hashOwnerToken(ownerToken);
-    if (!ownerHash) {
-      res.status(400).json({ error: "Invalid session token." });
-      return;
-    }
-    const normalizedTo = toWhatsAppE164(String(toPhone || ""));
-    if (!normalizedTo) {
-      res.status(400).json({
-        error: "من فضلك اكتب رقم واتساب صحيح (مثال: 010xxxxxxxx أو رقم دولي بكود الدولة).",
-      });
-      return;
-    }
-    const cleanMsg = String(message || "").trim().slice(0, 1500);
-    if (!cleanMsg) {
-      res.status(400).json({ error: "من فضلك اكتب نص الرسالة الأول." });
-      return;
-    }
-
-    const now = Date.now();
-    const recent = (socialWaSendHistory.get(ownerHash) || []).filter(
-      (t) => now - t < 10 * 60 * 1000
-    );
-    if (recent.length >= 10) {
-      res.status(429).json({
-        error: "تم الوصول للحد المؤقت للإرسال (10 رسائل كل 10 دقائق). حاول بعد قليل.",
-      });
-      return;
-    }
-
-    const result = await sendWhatsAppTextDetailed(normalizedTo, cleanMsg);
-    if (!result.ok) {
-      res.status(422).json({
-        ok: false,
-        errorCode: result.errorCode,
-        error: result.error || "تعذر إرسال الرسالة عبر Meta.",
-      });
-      return;
-    }
-    recent.push(now);
-    socialWaSendHistory.set(ownerHash, recent);
-    res.json({
-      ok: true,
-      to: normalizedTo,
-      messageId: result.messageId,
-      message: "تم إرسال الرسالة عبر Meta WhatsApp بنجاح!",
-    });
+  app.all(["/api/social-meta-check", "/api/social-send-whatsapp"], (_req, res) => {
+    res.status(410).json({ error: "تم إزالة ميزة إرسال الواتساب المباشر لانتهاء صلاحية تصريح Meta." });
   });
 
   const uploadWhatsAppMedia = async (
@@ -3135,6 +2931,7 @@ async function createApp() {
           "Content-Type": "application/json",
         },
         body: JSON.stringify(interactivePayload),
+        signal: AbortSignal.timeout(4000),
       });
 
       if (resp.ok) {
@@ -3149,6 +2946,43 @@ async function createApp() {
       return textOk ? { sent: true } : { sent: false, error: `WHATSAPP_HTTP_${resp.status}` };
     } catch {
       return { sent: false, error: "WHATSAPP_SEND_FAILED" };
+    }
+  };
+
+  const ownerStreamClients = new Set<express.Response>();
+
+  const collectAllPaymentRequests = (limit = 60) => {
+    const all: ReturnType<typeof sanitizePublicRequest>[] = [];
+    const seen = new Set<string>();
+    for (const [ownerKey, st] of paymentsStore) {
+      for (const r of st.requests) {
+        if (!seen.has(r.id)) {
+          seen.add(r.id);
+          all.push(sanitizePublicRequest(r, ownerKey));
+        }
+      }
+    }
+    all.sort((a, b) => b.createdAt - a.createdAt);
+    return all.slice(0, limit);
+  };
+
+  const broadcastOwnerEvent = (eventType: "snapshot" | "new_request" | "decision" | "cancelled") => {
+    if (ownerStreamClients.size === 0) return;
+    const requests = collectAllPaymentRequests(60);
+    const pendingCount = requests.filter((r) => r.status === "pending").length;
+    const payload = `data: ${JSON.stringify({
+      type: eventType,
+      pendingCount,
+      requests,
+      ownerCodeExportAvailable: !ownerCodeExportHidden,
+      autoEmailConfigured: isAutoEmailConfigured(),
+    })}\n\n`;
+    for (const clientRes of ownerStreamClients) {
+      try {
+        clientRes.write(payload);
+      } catch {
+        ownerStreamClients.delete(clientRes);
+      }
     }
   };
 
@@ -3221,16 +3055,7 @@ async function createApp() {
       }
     }
     persistPayments();
-
-    // Optional automatic WhatsApp confirmation to buyer
-    const buyerTo = toWhatsAppE164(target.buyerPhone || target.senderPhone);
-    if (buyerTo && isWhatsAppCloudConfigured()) {
-      const msg =
-        decision === "approved"
-          ? `أهلاً ${target.buyerName || ""}\nتمت الموافقة على طلب الدفع في STiMAi وتم تفعيل جميع المميزات لك لمدة شهر واحد (30 يوم) تلقائياً — بعد انتهاء الشهر يقفل تلقائياً لحين التجديد.`
-          : `أهلاً ${target.buyerName || ""}\nنعتذر، تم رفض طلب الدفع (#${target.shortCode || target.id.slice(-6).toUpperCase()}). ${target.adminNote ? `السبب: ${target.adminNote}` : "يرجى التأكد من بيانات التحويل والمحاولة مجدداً."}`;
-      void sendWhatsAppText(buyerTo, msg);
-    }
+    broadcastOwnerEvent("decision");
 
     return { ok: true, record: target, activeUntil: state.activeUntil };
   };
@@ -3751,29 +3576,38 @@ async function createApp() {
       updatedAt: Date.now(),
     };
 
-    // System sends WhatsApp approval request to the owner automatically (buyer sends NOTHING)
-    const baseUrl = getRequestBaseUrl(req);
-    const waResult = await notifyAdminViaWhatsApp(
-      baseUrl,
-      record,
-      plan,
-      duration,
-      savedReceipt ? savedReceipt.buffer : null
-    );
-    record.whatsappSent = waResult.sent;
-    if (waResult.sent) {
-      record.whatsappSentAt = Date.now();
-    } else if (waResult.error) {
-      record.whatsappError = waResult.error;
-    }
-
+    // Save & notify connected owner app accounts INSTANTLY
     state.requests = [record, ...state.requests].slice(0, 50);
     paymentsStore.set(storageOwnerKey, state);
     persistPayments();
+    broadcastOwnerEvent("new_request");
+
+    // Automatic email straight from the app to the owner's Gmail (with receipt photo + Yes/No link)
+    const baseUrl = getRequestBaseUrl(req);
+    const emailResult = await notifyOwnerViaEmail(
+      baseUrl,
+      record,
+      storageOwnerKey,
+      savedReceipt ? savedReceipt.buffer : null
+    );
+    record.emailSent = emailResult.sent;
+    if (emailResult.sent) {
+      record.emailSentAt = Date.now();
+    } else if (emailResult.error) {
+      record.emailError = emailResult.error;
+    }
+    persistPayments();
+    if (emailResult.sent) broadcastOwnerEvent("snapshot");
+
+    // Build safe buyer-side invoice share info (NO secret Approve/Reject URL exposed to buyer!)
+    const { invoiceText, mailtoInvoiceUrl } = buildBuyerSafeInvoice(record);
 
     res.status(201).json({
       ok: true,
-      whatsappSent: waResult.sent,
+      emailSent: emailResult.sent,
+      emailError: emailResult.error || null,
+      invoiceText,
+      mailtoInvoiceUrl,
       request: sanitizePublicRequest(record),
       ...buildPublicPaymentStatus(storageOwnerKey, auth?.account || null),
     });
@@ -3816,8 +3650,147 @@ async function createApp() {
     target.status = "cancelled";
     target.updatedAt = Date.now();
     persistPayments();
+    broadcastOwnerEvent("cancelled");
     const effectiveOwner = auth ? getAccountOwnerKey(auth.account.id) : (tokenHash as string);
     res.json({ ok: true, ...buildPublicPaymentStatus(effectiveOwner, auth?.account || null) });
+  });
+
+  const getOwnerNotifyEmail = (): string => {
+    const raw = (process.env.OWNER_NOTIFY_EMAIL || "").trim();
+    if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(raw)) return raw;
+    return "hisinmohnand@gmail.com";
+  };
+
+  const encodeBase64Url = (input: string): string =>
+    Buffer.from(input, "utf-8")
+      .toString("base64")
+      .replace(/\+/g, "-")
+      .replace(/\//g, "_")
+      .replace(/=+$/g, "");
+
+  const resolveAccountFromHeaderOrCookie = (req: express.Request): AccountRecord | null => {
+    const xTok = String(req.headers["x-account-token"] || "").trim();
+    if (xTok.length >= 24) {
+      const h = hashSessionToken(xTok);
+      const sess = sessionsStore.get(h);
+      if (sess && sess.expiresAt > Date.now()) {
+        const acc = accountsById.get(sess.accountId);
+        if (acc) return acc;
+      }
+    }
+    const auth = getAuthenticatedAccount(req);
+    return auth ? auth.account : null;
+  };
+
+  // Send payment confirmation alert to the owner's Gmail using the user's authorized Google Bearer token
+  app.post("/api/payments/notify-gmail", async (req, res) => {
+    const authHeader = String(req.headers.authorization || "").trim();
+    if (!authHeader.toLowerCase().startsWith("bearer ")) {
+      res.status(401).json({
+        error: "سجّل الدخول بحساب Google أولاً للسماح بإرسال رسالة التأكيد على Gmail.",
+      });
+      return;
+    }
+    const googleAccessToken = authHeader.slice(7).trim();
+    if (!googleAccessToken || googleAccessToken.length < 20) {
+      res.status(401).json({ error: "تصريح Gmail غير صالح — أعد تسجيل الدخول بحساب Google." });
+      return;
+    }
+
+    const { requestId, ownerToken } = req.body ?? {};
+    const cleanId = String(requestId || "").trim();
+    if (!cleanId) {
+      res.status(400).json({ error: "رقم الطلب غير موجود." });
+      return;
+    }
+
+    const account = resolveAccountFromHeaderOrCookie(req);
+    const tokenHash = hashOwnerToken(ownerToken);
+    if (!account && !tokenHash) {
+      res.status(400).json({ error: "Invalid session token." });
+      return;
+    }
+
+    const candidateKeys = [
+      ...(account ? [getAccountOwnerKey(account.id)] : []),
+      ...(tokenHash ? [tokenHash] : []),
+    ];
+    let target: PaymentRequestRecord | undefined;
+    let targetOwnerKey = "";
+    for (const key of candidateKeys) {
+      const st = paymentsStore.get(key);
+      const found = st?.requests.find((r) => r.id === cleanId);
+      if (found) {
+        target = found;
+        targetOwnerKey = key;
+        break;
+      }
+    }
+    if (!target) {
+      res.status(404).json({ error: "لم يتم العثور على طلب الدفع المطلوب." });
+      return;
+    }
+
+    const toEmail = getOwnerNotifyEmail();
+    const baseUrl = getRequestBaseUrl(req);
+    const { subjectText, htmlBody } = buildOwnerApprovalEmailHtml(
+      target,
+      baseUrl,
+      targetOwnerKey,
+      false
+    );
+    const encodedSubject = `=?UTF-8?B?${Buffer.from(subjectText, "utf-8").toString("base64")}?=`;
+
+    const mimeLines = [
+      `To: ${toEmail}`,
+      `Subject: ${encodedSubject}`,
+      "MIME-Version: 1.0",
+      'Content-Type: text/html; charset="UTF-8"',
+      "Content-Transfer-Encoding: base64",
+      "",
+      Buffer.from(htmlBody, "utf-8").toString("base64"),
+    ];
+    const rawMime = encodeBase64Url(mimeLines.join("\r\n"));
+
+    try {
+      const gmailResp = await fetch(
+        "https://gmail.googleapis.com/gmail/v1/users/me/messages/send",
+        {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${googleAccessToken}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({ raw: rawMime }),
+        }
+      );
+      if (gmailResp.status === 401 || gmailResp.status === 403) {
+        res.status(401).json({
+          error: "انتهت جلسة Gmail أو لم يتم منح إذن الإرسال — أعد ربط Google ثم أرسل مرة أخرى.",
+        });
+        return;
+      }
+      if (!gmailResp.ok) {
+        console.warn("[gmail-notify] Gmail API status:", gmailResp.status);
+        res.status(502).json({
+          error: "تعذر إرسال رسالة البريد عبر Gmail حالياً. حاول مرة أخرى.",
+        });
+        return;
+      }
+      target.gmailSent = true;
+      target.gmailSentAt = Date.now();
+      target.updatedAt = Date.now();
+      persistPayments();
+      res.json({
+        ok: true,
+        message: "تم إرسال إشعار الدفع على Gmail بنجاح مع رابط المراجعة والموافقة!",
+        ...buildPublicPaymentStatus(account ? getAccountOwnerKey(account.id) : (tokenHash as string), account),
+      });
+    } catch {
+      res.status(502).json({
+        error: "تعذر الاتصال بخدمة Gmail حالياً.",
+      });
+    }
   });
 
   const isAdminAuthorized = (req: express.Request): boolean => {
@@ -3841,21 +3814,129 @@ async function createApp() {
       res.status(403).json({ error: "غير مصرح بعرض طلبات المراجعة." });
       return;
     }
-    const all: ReturnType<typeof sanitizePublicRequest>[] = [];
-    const seen = new Set<string>();
-    for (const [ownerKey, st] of paymentsStore) {
-      for (const r of st.requests) {
-        if (!seen.has(r.id)) {
-          seen.add(r.id);
-          all.push(sanitizePublicRequest(r, ownerKey));
-        }
+    const requests = collectAllPaymentRequests(60);
+    res.json({
+      autoEmailConfigured: isAutoEmailConfigured(),
+      pendingCount: requests.filter((r) => r.status === "pending").length,
+      requests,
+    });
+  });
+
+  // Real-time SSE stream for authenticated Owner VIP app accounts (pushes new payment requests instantaneously)
+  app.get("/api/payments/admin-stream", (req, res) => {
+    if (!isAdminAuthorized(req)) {
+      res.status(403).json({ error: "غير مصرح بالاستماع لإشعارات المالك." });
+      return;
+    }
+    req.socket?.setNoDelay?.(true);
+    res.socket?.setNoDelay?.(true);
+    res.setHeader("Content-Type", "text/event-stream; charset=utf-8");
+    res.setHeader("Cache-Control", "no-cache, no-transform");
+    res.setHeader("Connection", "keep-alive");
+    res.setHeader("X-Accel-Buffering", "no");
+    res.flushHeaders?.();
+
+    ownerStreamClients.add(res);
+    const initial = collectAllPaymentRequests(60);
+    res.write(
+      `data: ${JSON.stringify({
+        type: "snapshot",
+        pendingCount: initial.filter((r) => r.status === "pending").length,
+        requests: initial,
+        ownerCodeExportAvailable: !ownerCodeExportHidden,
+        autoEmailConfigured: isAutoEmailConfigured(),
+      })}\n\n`
+    );
+
+    const heartbeat = setInterval(() => {
+      try {
+        res.write(": ping\n\n");
+      } catch {
+        clearInterval(heartbeat);
+        ownerStreamClients.delete(res);
+      }
+    }, 20000);
+
+    req.on("close", () => {
+      clearInterval(heartbeat);
+      ownerStreamClients.delete(res);
+    });
+  });
+
+  // Owner-only real test email endpoint (uses server Secrets — never exposes keys)
+  app.post("/api/payments/test-email", async (req, res) => {
+    if (!isAdminAuthorized(req)) {
+      res.status(403).json({ error: "غير مصرح بإجراء اختبار البريد — سجّل دخولك بحساب المالك أولاً." });
+      return;
+    }
+    const toEmail = getOwnerNotifyEmail();
+    const resendKey = (process.env.RESEND_API_KEY || "").trim();
+    const smtpPass = (process.env.GMAIL_APP_PASSWORD || process.env.SMTP_PASS || "").replace(/\s+/g, "").trim();
+    const smtpHost = (process.env.SMTP_HOST || "smtp.gmail.com").trim();
+    const smtpPort = Number(process.env.SMTP_PORT) || 465;
+    const smtpUser = (process.env.SMTP_USER || toEmail).trim();
+
+    if (!smtpPass && !resendKey) {
+      res.status(400).json({
+        ok: false,
+        autoEmailConfigured: false,
+        error: "لم يتم إضافة GMAIL_APP_PASSWORD في Settings → Secrets بعد. أضفه ثم أعد المحاولة لإرسال الرسالة التجريبية إلى Gmail فوراً.",
+      });
+      return;
+    }
+
+    const subject = "تجربة إشعارات الدفع — STiMAi ✓";
+    const html = `<!doctype html><html lang="ar" dir="rtl"><body style="background:#030408;color:#f1f5f9;font-family:system-ui,sans-serif;padding:24px;"><div style="max-width:480px;margin:0 auto;background:#0b1020;border:1px solid #10b981;border-radius:16px;padding:22px;"><h2 style="margin:0 0 8px;color:#34d399;">إشعارات الدفع تعمل الآن! ✅</h2><p style="margin:0;color:#cbd5e1;font-size:14px;line-height:1.8;">هذه رسالة اختبار حقيقية من تطبيق <strong>STiMAi</strong>. أي مشتري يرسل طلب دفع بعد الآن ستصلك رسالته فوراً هنا مع رقم الكاش وصورة الفاتورة وزرّي نعم / لا.</p></div></body></html>`;
+
+    if (smtpPass && smtpUser) {
+      try {
+        const transporter = nodemailer.createTransport({
+          host: smtpHost,
+          port: smtpPort,
+          secure: smtpPort === 465,
+          auth: { user: smtpUser, pass: smtpPass },
+          connectionTimeout: 8000,
+          greetingTimeout: 8000,
+          socketTimeout: 10000,
+        });
+        await transporter.sendMail({
+          from: `"STiMAi" <${smtpUser}>`,
+          to: toEmail,
+          subject,
+          html,
+        });
+        res.json({ ok: true, autoEmailConfigured: true, message: "تم إرسال رسالة التجربة بنجاح إلى بريدك على Gmail!" });
+        return;
+      } catch (err) {
+        console.warn("[test-email] SMTP failed:", err instanceof Error ? err.message : "unknown");
+        res.status(502).json({
+          ok: false,
+          autoEmailConfigured: true,
+          error: "تعذر الاتصال بـ Gmail — تأكد أن GMAIL_APP_PASSWORD مكوّن من 16 حرفاً صحيحاً من كلمات مرور التطبيقات (App passwords).",
+        });
+        return;
       }
     }
-    all.sort((a, b) => b.createdAt - a.createdAt);
-    res.json({
-      whatsappAutoNotifyConfigured: isWhatsAppCloudConfigured(),
-      requests: all.slice(0, 60),
-    });
+
+    try {
+      const fromEmail = (process.env.RESEND_FROM_EMAIL || "STiMAi <onboarding@resend.dev>").trim();
+      const resp = await fetch("https://api.resend.com/emails", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${resendKey}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ from: fromEmail, to: [toEmail], subject, html }),
+        signal: AbortSignal.timeout(9000),
+      });
+      if (!resp.ok) {
+        res.status(502).json({ ok: false, autoEmailConfigured: true, error: `تعذر إرسال الرسالة التجريبية (HTTP ${resp.status}).` });
+        return;
+      }
+      res.json({ ok: true, autoEmailConfigured: true, message: "تم إرسال رسالة التجربة بنجاح إلى بريدك!" });
+    } catch {
+      res.status(502).json({ ok: false, autoEmailConfigured: true, error: "تعذر الاتصال بخدمة البريد حالياً." });
+    }
   });
 
   // Protected server-side owner verification route (x-admin-secret OR authenticated Owner VIP account)
@@ -3880,6 +3961,156 @@ async function createApp() {
       return;
     }
     res.json({ ok: true, request: sanitizePublicRequest(outcome.record), activeUntil: outcome.activeUntil });
+  });
+
+  const EXPORT_ROOT_FILES = [
+    "index.html",
+    "package.json",
+    "tsconfig.json",
+    "vite.config.ts",
+    "metadata.json",
+    ".env.example",
+    ".gitignore",
+    "server.ts",
+    "firebase-applet-config.json",
+  ];
+  const EXPORT_EXCLUDED_DIRS = new Set([
+    "node_modules",
+    "dist",
+    "dev-dist",
+    "data",
+    ".git",
+    ".aistudio",
+  ]);
+  const isExportExcludedFile = (name: string) =>
+    (/^\.env(\.|$)/i.test(name) && name !== ".env.example") ||
+    /\.(pem|key|p12|pfx|log)$/i.test(name);
+  const EXPORT_README = [
+    "# STiMAi — تشغيل التطبيق",
+    "",
+    "1. فك الضغط أو ضع الملفات في مجلد واحد على جهازك.",
+    "2. ثبّت Node.js (الإصدار 20 أو أحدث).",
+    "3. افتح الطرفية داخل المجلد واكتب:",
+    "   npm install",
+    "4. انسخ ملف `.env.example` إلى `.env` وأضف مفتاح `GEMINI_API_KEY`.",
+    "5. للتشغيل: npm run dev",
+    "6. للبناء والنشر: npm run build && npm start",
+    "",
+    "ملاحظة أمان: تم استبعاد مجلد `data/` وملف `.env` وأي مفاتيح سرية تلقائياً.",
+  ].join("\n");
+
+  const collectSourceFiles = (textOnly: boolean): string[] => {
+    const rootDir = __dirname;
+    const files: string[] = [];
+    for (const rel of EXPORT_ROOT_FILES) {
+      const full = path.join(rootDir, rel);
+      if (fs.existsSync(full) && fs.statSync(full).isFile()) files.push(rel);
+    }
+    const textExt = /\.(ts|tsx|js|mjs|jsx|css|html|json|svg|md|txt|example|gitignore)$/i;
+    const walk = (relDir: string) => {
+      const fullDir = path.join(rootDir, relDir);
+      if (!fs.existsSync(fullDir)) return;
+      for (const entry of fs.readdirSync(fullDir, { withFileTypes: true })) {
+        const entryRel = path.posix.join(relDir.replace(/\\/g, "/"), entry.name);
+        if (entry.isDirectory()) {
+          if (!EXPORT_EXCLUDED_DIRS.has(entry.name)) walk(entryRel);
+        } else if (entry.isFile() && !isExportExcludedFile(entry.name)) {
+          if (!textOnly || textExt.test(entry.name)) {
+            files.push(entryRel);
+          }
+        }
+      }
+    };
+    walk("src");
+    if (!textOnly) walk("public");
+    return files;
+  };
+
+  app.get("/api/owner/export-code-status", (req, res) => {
+    if (!isAdminAuthorized(req)) {
+      res.status(403).json({ error: "غير مصرح." });
+      return;
+    }
+    res.json({
+      hidden: ownerCodeExportHidden,
+      available: !ownerCodeExportHidden,
+    });
+  });
+
+  app.post("/api/owner/hide-code-export", (req, res) => {
+    if (!isAdminAuthorized(req)) {
+      res.status(403).json({ error: "غير مصرح." });
+      return;
+    }
+    ownerCodeExportHidden = true;
+    persistAppSettings();
+    broadcastOwnerEvent("snapshot");
+    res.json({ ok: true, hidden: true, available: false });
+  });
+
+  // Owner-only one-time full source text bundle for 1-tap Copy (auto-hidden once copied)
+  app.get("/api/owner/export-code-bundle", (req, res) => {
+    if (!isAdminAuthorized(req)) {
+      res.status(403).json({ error: "غير مصرح بنسخ الكود — سجّل دخولك بحساب المالك أولاً." });
+      return;
+    }
+    if (ownerCodeExportHidden) {
+      res.status(410).json({ error: "تم نسخ الكود وإخفاؤه من التطبيق بالفعل." });
+      return;
+    }
+    try {
+      const files = collectSourceFiles(true);
+      const parts: string[] = [
+        `// STiMAi Full Source Code (${files.length} files)`,
+        `// ========== FILE: README_RUN.md ==========\n${EXPORT_README}`,
+      ];
+      for (const rel of files) {
+        const content = fs.readFileSync(path.join(__dirname, rel), "utf8");
+        parts.push(`\n\n// ========== FILE: ${rel} ==========\n${content}`);
+      }
+      res.setHeader("Cache-Control", "no-store");
+      res.json({
+        ok: true,
+        fileCount: files.length,
+        text: parts.join("\n"),
+      });
+    } catch (err) {
+      console.error("[export-code-bundle] failed:", err);
+      res.status(500).json({ error: "تعذر تجهيز نص الكود حالياً." });
+    }
+  });
+
+  // Owner-only direct full source code ZIP download (excludes secrets, .env, data/, node_modules/, dist/)
+  app.get("/api/owner/export-code", async (req, res) => {
+    if (!isAdminAuthorized(req)) {
+      res.status(403).json({ error: "غير مصرح بتحميل الكود المصدري — سجّل دخولك بحساب المالك أولاً." });
+      return;
+    }
+    if (ownerCodeExportHidden) {
+      res.status(410).json({ error: "تم نسخ الكود وإخفاؤه من التطبيق بالفعل." });
+      return;
+    }
+    try {
+      const zip = new JSZip();
+      for (const rel of collectSourceFiles(false)) {
+        zip.file(rel, fs.readFileSync(path.join(__dirname, rel)));
+      }
+      zip.file("README_RUN.md", EXPORT_README);
+
+      const zipBuffer = await zip.generateAsync({
+        type: "nodebuffer",
+        compression: "DEFLATE",
+        compressionOptions: { level: 6 },
+      });
+
+      res.setHeader("Content-Type", "application/zip");
+      res.setHeader("Content-Disposition", 'attachment; filename="stimai-full-source.zip"');
+      res.setHeader("Cache-Control", "no-store");
+      res.send(zipBuffer);
+    } catch (err) {
+      console.error("[export-code] failed:", err);
+      res.status(500).json({ error: "تعذر تجهيز ملف الكود حالياً." });
+    }
   });
 
   // Signed one-tap confirmation page sent inside the owner's WhatsApp message (GET never mutates state)
@@ -3928,16 +4159,16 @@ async function createApp() {
 </head>
 <body style="margin:0;background:#030408;color:#f1f5f9;font-family:system-ui,-apple-system,sans-serif;padding:20px;display:flex;justify-content:center;">
   <div style="width:100%;max-width:440px;background:#0b1020;border:1px solid rgba(99,102,241,.4);border-radius:20px;padding:22px;box-sizing:border-box;">
-    <h1 style="margin:0 0 6px;font-size:20px;color:#38bdf8;">STiMAi — مراجعة الدفع</h1>
+    <h1 style="margin:0 0 6px;font-size:20px;color:#38bdf8;">هل تريد الموافقة على ${escapeHtmlServer(target.buyerName || "مشتري STiMAi")}؟</h1>
     <p style="margin:0 0 16px;font-size:13px;color:#94a3b8;">الحالة الحالية: <strong>${escapeHtmlServer(statusLabel)}</strong></p>
     <div style="background:#05070e;border:1px solid rgba(255,255,255,.1);border-radius:14px;padding:14px;font-size:14px;line-height:1.9;">
       <div><strong>الاسم:</strong> ${escapeHtmlServer(target.buyerName || "غير محدد")}</div>
+      <div><strong>رقم الكاش / المحفظة:</strong> <span dir="ltr" style="color:#34d399;font-weight:800;">${escapeHtmlServer(target.senderPhone)}</span></div>
       <div><strong>رقم المشتري:</strong> <span dir="ltr">${escapeHtmlServer(target.buyerPhone || target.senderPhone)}</span></div>
-      <div><strong>رقم المحفظة المرسلة:</strong> <span dir="ltr">${escapeHtmlServer(target.senderPhone)}</span></div>
-      <div><strong>المبلغ:</strong> ${escapeHtmlServer(String(target.amountEgp))} ج.م</div>
+      <div><strong>المبلغ:</strong> ${escapeHtmlServer(String(target.amountEgp))} ج.م (30 يوم)</div>
       <div><strong>رقم العملية:</strong> <span dir="ltr">${escapeHtmlServer(target.transactionRef)}</span></div>
     </div>
-    ${receiptImgUrl ? `<div style="margin-top:14px;"><img src="${escapeHtmlServer(receiptImgUrl)}" alt="إيصال الدفع" style="width:100%;border-radius:14px;border:1px solid rgba(255,255,255,.15);" /></div>` : ""}
+    ${receiptImgUrl ? `<div style="margin-top:14px;"><img src="${escapeHtmlServer(receiptImgUrl)}" alt="صورة الفاتورة" style="width:100%;border-radius:14px;border:1px solid rgba(255,255,255,.15);" /></div>` : ""}
     ${
       target.status === "pending"
         ? `<form method="POST" action="/api/payments/action" style="margin-top:18px;display:flex;gap:10px;">
@@ -3945,8 +4176,8 @@ async function createApp() {
             <input type="hidden" name="id" value="${escapeHtmlServer(id)}" />
             <input type="hidden" name="exp" value="${escapeHtmlServer(String(exp))}" />
             <input type="hidden" name="sig" value="${escapeHtmlServer(sig)}" />
-            <button name="decision" value="approved" type="submit" style="flex:1;padding:14px;border:0;border-radius:12px;background:#10b981;color:#fff;font-size:15px;font-weight:700;cursor:pointer;">موافق وتفعيل ✅</button>
-            <button name="decision" value="rejected" type="submit" style="flex:1;padding:14px;border:0;border-radius:12px;background:#ef4444;color:#fff;font-size:15px;font-weight:700;cursor:pointer;">رفض ❌</button>
+            <button name="decision" value="approved" type="submit" style="flex:1;padding:14px;border:0;border-radius:12px;background:#10b981;color:#fff;font-size:15px;font-weight:700;cursor:pointer;">نعم — موافقة وتفعيل شهر ✅</button>
+            <button name="decision" value="rejected" type="submit" style="flex:1;padding:14px;border:0;border-radius:12px;background:#ef4444;color:#fff;font-size:15px;font-weight:700;cursor:pointer;">لا — رفض ❌</button>
           </form>`
         : ""
     }
@@ -4041,199 +4272,9 @@ async function createApp() {
     res.json(twaManifest);
   });
 
-  // Official Meta Webhook verification (WhatsApp Cloud API, Facebook Messenger & Instagram)
-  app.get("/api/social-webhook", (req, res) => {
-    const mode = req.query["hub.mode"];
-    const token = String(req.query["hub.verify_token"] || "");
-    const challenge = req.query["hub.challenge"];
-    const expected = (process.env.META_VERIFY_TOKEN || "").trim();
-    if (!expected) {
-      res.status(503).send("META_VERIFY_TOKEN is not configured on the server yet.");
-      return;
-    }
-    if (mode === "subscribe" && timingSafeSecretMatch(token, expected)) {
-      res.status(200).send(String(challenge || ""));
-      return;
-    }
-    res.sendStatus(403);
-  });
-
-  app.post("/api/social-webhook", async (req, res) => {
-    // Acknowledge Meta immediately so webhooks don't retry
-    res.sendStatus(200);
-    try {
-      const body = req.body;
-      if (!body || typeof body !== "object") return;
-
-      // 1) Admin WhatsApp Automatic Payment Approval / Rejection replies (strictly verified sender)
-      if (body.object === "whatsapp_business_account") {
-        const msgObj = body.entry?.[0]?.changes?.[0]?.value?.messages?.[0];
-        const fromRaw = String(msgObj?.from || "");
-        const fromE164 = toWhatsAppE164(fromRaw);
-        const adminE164 = getAdminWhatsAppE164();
-        const isFromAdmin = Boolean(
-          fromE164 && adminE164 && timingSafeSecretMatch(fromE164, adminE164)
-        );
-
-        if (isFromAdmin && msgObj) {
-          const buttonId = String(msgObj?.interactive?.button_reply?.id || "").trim();
-          const textBody = String(msgObj?.text?.body || "").trim();
-
-          let handled: { ownerHash: string; requestId: string; decision: "approved" | "rejected" } | null = null;
-          if (buttonId.startsWith("approve_pay:") || buttonId.startsWith("reject_pay:")) {
-            const parts = buttonId.split(":");
-            if (parts.length >= 3) {
-              handled = {
-                decision: parts[0] === "approve_pay" ? "approved" : "rejected",
-                ownerHash: parts[1],
-                requestId: parts.slice(2).join(":"),
-              };
-            }
-          } else if (/^(موافق|موافقة|approve|yes)\s+([a-z0-9_-]{4,})$/i.test(textBody)) {
-            const m = textBody.match(/^(?:موافق|موافقة|approve|yes)\s+([a-z0-9_-]{4,})$/i);
-            if (m) {
-              const hit = findPendingByShortCode(m[1]);
-              if (hit) handled = { ...hit, decision: "approved" };
-            }
-          } else if (/^(رفض|reject|no)\s+([a-z0-9_-]{4,})$/i.test(textBody)) {
-            const m = textBody.match(/^(?:رفض|reject|no)\s+([a-z0-9_-]{4,})$/i);
-            if (m) {
-              const hit = findPendingByShortCode(m[1]);
-              if (hit) handled = { ...hit, decision: "rejected" };
-            }
-          }
-
-          if (handled) {
-            const outcome = applyPaymentDecision(handled.ownerHash, handled.requestId, handled.decision);
-            if (isWhatsAppCloudConfigured()) {
-              const replyTxt = outcome.ok
-                ? handled.decision === "approved"
-                  ? `تمت الموافقة ✅ وتفعيل الباقة تلقائياً للمشتري (${outcome.record.buyerName || ""}).`
-                  : `تم رفض الطلب ❌ (${outcome.record.buyerName || ""}).`
-                : `تعذر تحديث الطلب: ${outcome.error}`;
-              await sendWhatsAppText(adminE164, replyTxt);
-            }
-            return;
-          }
-        }
-      }
-
-      // 2) Customer-service auto-reply — pick active config matching THIS specific platform!
-      const entries = Array.isArray(body.entry) ? body.entry : [];
-      const configs = Array.from(socialConfigStore.values()).filter(
-        (c) => c.consentAccepted && c.businessField.trim().length > 0
-      );
-
-      // WhatsApp Business Cloud API incoming messages
-      if (
-        body.object === "whatsapp_business_account" &&
-        process.env.WHATSAPP_ACCESS_TOKEN &&
-        process.env.WHATSAPP_PHONE_NUMBER_ID
-      ) {
-        const waEnabledConfigs = configs.filter((c) => c.whatsappEnabled);
-        if (!waEnabledConfigs.length) return;
-        for (const entry of entries) {
-          const changes = Array.isArray(entry?.changes) ? entry.changes : [];
-          for (const ch of changes) {
-            const displayPhoneE164 = toWhatsAppE164(
-              String(ch?.value?.metadata?.display_phone_number || "")
-            );
-            const waCfg =
-              (displayPhoneE164
-                ? waEnabledConfigs.find(
-                    (c) => toWhatsAppE164(c.whatsappNumber) === displayPhoneE164
-                  )
-                : undefined) || waEnabledConfigs[0];
-            const msgs = Array.isArray(ch?.value?.messages) ? ch.value.messages : [];
-            for (const msgObj of msgs) {
-              const from = msgObj?.from;
-              const text = msgObj?.text?.body;
-              if (!from || !text) continue;
-              const result = await generateSocialReplyText(text, waCfg, "whatsapp", "ar");
-              if (result.reply) {
-                const sendRes = await sendWhatsAppTextDetailed(String(from), result.reply);
-                if (!sendRes.ok) {
-                  console.warn(
-                    "[social-webhook] WhatsApp auto-reply failed:",
-                    sendRes.errorCode || "unknown"
-                  );
-                }
-              }
-            }
-          }
-        }
-      }
-
-      // Facebook Messenger incoming messages
-      if (body.object === "page" && process.env.FACEBOOK_PAGE_ACCESS_TOKEN) {
-        const fbCfg = configs.find((c) => c.facebookEnabled);
-        if (!fbCfg) return;
-        for (const entry of entries) {
-          const events = Array.isArray(entry?.messaging) ? entry.messaging : [];
-          for (const ev of events) {
-            const senderId = ev?.sender?.id;
-            const text = ev?.message?.text;
-            if (!senderId || !text || ev?.message?.is_echo) continue;
-            const result = await generateSocialReplyText(text, fbCfg, "facebook", "ar");
-            if (result.reply) {
-              const resp = await fetch(
-                `https://graph.facebook.com/v21.0/me/messages?access_token=${encodeURIComponent(
-                  process.env.FACEBOOK_PAGE_ACCESS_TOKEN
-                )}`,
-                {
-                  method: "POST",
-                  headers: { "Content-Type": "application/json" },
-                  body: JSON.stringify({
-                    recipient: { id: senderId },
-                    message: { text: result.reply },
-                  }),
-                }
-              );
-              if (!resp.ok) {
-                console.warn("[social-webhook] Facebook send failed:", resp.status);
-              }
-            }
-          }
-        }
-      }
-
-      // Instagram Messaging incoming messages
-      const igToken =
-        process.env.INSTAGRAM_ACCESS_TOKEN || process.env.FACEBOOK_PAGE_ACCESS_TOKEN;
-      if (body.object === "instagram" && igToken) {
-        const igCfg = configs.find((c) => c.instagramEnabled);
-        if (!igCfg) return;
-        for (const entry of entries) {
-          const events = Array.isArray(entry?.messaging) ? entry.messaging : [];
-          for (const ev of events) {
-            const senderId = ev?.sender?.id;
-            const text = ev?.message?.text;
-            if (!senderId || !text || ev?.message?.is_echo) continue;
-            const result = await generateSocialReplyText(text, igCfg, "instagram", "ar");
-            if (result.reply) {
-              const resp = await fetch(
-                `https://graph.facebook.com/v21.0/me/messages?access_token=${encodeURIComponent(
-                  igToken
-                )}`,
-                {
-                  method: "POST",
-                  headers: { "Content-Type": "application/json" },
-                  body: JSON.stringify({
-                    recipient: { id: senderId },
-                    message: { text: result.reply },
-                  }),
-                }
-              );
-              if (!resp.ok) {
-                console.warn("[social-webhook] Instagram send failed:", resp.status);
-              }
-            }
-          }
-        }
-      }
-    } catch {
-      // Never crash webhook receiver on upstream error
-    }
+  // WhatsApp & Facebook Messenger auto-reply webhook removed permanently per owner request.
+  app.all("/api/social-webhook", (_req, res) => {
+    res.status(410).json({ error: "تم إزالة ميزة الرد التلقائي على واتساب وفيسبوك بالكامل." });
   });
 
   // Continuous real-time 24kHz 16-bit mono WAV streaming bridge for gapless, zero-stutter HTML <audio> playback

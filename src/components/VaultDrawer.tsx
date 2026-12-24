@@ -7,9 +7,7 @@ import {
   GraduationCap,
   Layers,
   Lock,
-  MessageCircle,
   MessageSquare,
-  Music2,
   Play,
   Share2,
   ShieldCheck,
@@ -25,8 +23,8 @@ import type {
   SavedAppItem,
   SavedHomeworkItem,
   SavedMediaItem,
-  SavedSongItem,
 } from "../types/stimai";
+import { OwnerCodeExportCard } from "./OwnerCodeExportCard";
 
 interface VaultDrawerProps {
   open: boolean;
@@ -37,7 +35,6 @@ interface VaultDrawerProps {
   mediaItems: SavedMediaItem[];
   savedApps: SavedAppItem[];
   homeworkItems: SavedHomeworkItem[];
-  songItems: SavedSongItem[];
   onSelectChat: (id: string) => void;
   onDeleteChat: (id: string) => void;
   onClearChats: () => void;
@@ -48,9 +45,6 @@ interface VaultDrawerProps {
   onOpenHomeworkItem: (item: SavedHomeworkItem) => void;
   onDeleteHomework: (id: string) => void;
   onClearHomework: () => void;
-  onOpenSongItem: (item: SavedSongItem) => void;
-  onDeleteSong: (id: string) => void;
-  onClearSongs: () => void;
   onShareApp: (app: SavedAppItem) => void;
   onDeleteApp: (id: string) => void;
   onClearApps: () => void;
@@ -61,12 +55,12 @@ interface VaultDrawerProps {
   onOpenWebsiteBuilder: () => void;
   onOpenGameStudio: () => void;
   onOpenHomework: () => void;
-  onOpenSongStudio: () => void;
-  onOpenSocialAutoReply: () => void;
   onOpenPayments: () => void;
   onOpenAccount?: () => void;
   accountName?: string;
   isAllPaidUnlocked?: boolean;
+  ownerCodeExportAvailable?: boolean;
+  onOwnerCodeHidden?: () => void;
   onWipeAllData?: () => void;
 }
 
@@ -76,8 +70,7 @@ type DrawerTab =
   | "games"
   | "apps"
   | "websites"
-  | "homework"
-  | "songs";
+  | "homework";
 
 export function VaultDrawer({
   open,
@@ -88,7 +81,6 @@ export function VaultDrawer({
   mediaItems,
   savedApps,
   homeworkItems,
-  songItems,
   onSelectChat,
   onDeleteChat,
   onClearChats,
@@ -99,9 +91,6 @@ export function VaultDrawer({
   onOpenHomeworkItem,
   onDeleteHomework,
   onClearHomework,
-  onOpenSongItem,
-  onDeleteSong,
-  onClearSongs,
   onShareApp,
   onDeleteApp,
   onClearApps,
@@ -112,12 +101,12 @@ export function VaultDrawer({
   onOpenWebsiteBuilder,
   onOpenGameStudio,
   onOpenHomework,
-  onOpenSongStudio,
-  onOpenSocialAutoReply,
   onOpenPayments,
   onOpenAccount,
   accountName,
   isAllPaidUnlocked = false,
+  ownerCodeExportAvailable = false,
+  onOwnerCodeHidden,
   onWipeAllData,
 }: VaultDrawerProps) {
   const [tab, setTab] = useState<DrawerTab>("chats");
@@ -235,6 +224,13 @@ export function VaultDrawer({
           </span>
         </div>
 
+        {/* One-time Owner Full Source Code Copy Card (disappears permanently after Copy) */}
+        {ownerCodeExportAvailable && onOwnerCodeHidden && (
+          <div className="mx-4 mt-2.5">
+            <OwnerCodeExportCard isRtl={isRtl} onHidden={onOwnerCodeHidden} />
+          </div>
+        )}
+
         {/* All STiM Ai Studios & Smart Services Grid (Paid 1-Month Bundle) */}
         <div className="px-4 pt-2.5 pb-1.5 grid grid-cols-2 gap-1.5 max-h-[260px] overflow-y-auto">
           {!isAllPaidUnlocked && (
@@ -242,8 +238,8 @@ export function VaultDrawer({
               <Lock className="w-3.5 h-3.5 text-amber-300 shrink-0" />
               <span className="leading-snug">
                 {isRtl
-                  ? "المجاني فقط: الدردشة العادية وإرسال الصور والدائرة الصوتية — باقي المميزات (مع PDF) مدفوعة لمدة شهر واحد (30 يوم)."
-                  : "Free: text chat, sending images & voice circle. All other features (incl. PDF) are locked — 1-month (30-day) plan."}
+                  ? "المجاني فقط: الدردشة الكتابية العادية والدائرة الصوتية — باقي المميزات (مع PDF) مدفوعة لمدة شهر واحد (30 يوم)."
+                  : "Free: text chat & voice circle. All other features (incl. PDF) are locked — 1-month (30-day) plan."}
               </span>
             </div>
           )}
@@ -318,28 +314,6 @@ export function VaultDrawer({
             type="button"
             onClick={() => {
               onClose();
-              onOpenSongStudio();
-            }}
-            className="p-2.5 rounded-xl luxury-surface border border-violet-400/40 hover:border-violet-300 flex items-center gap-2 text-start transition-all"
-          >
-            <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-violet-400 to-[#6366F1] text-white flex items-center justify-center shrink-0">
-              <Music2 className="w-4 h-4" />
-            </div>
-            <div className="min-w-0 flex-1">
-              <div className="text-[11px] font-bold text-[#A5B4FC] truncate">
-                {isRtl ? "صانع الأغاني" : "AI Songs"}
-              </div>
-              <div className="text-[9px] text-[#9CA3AF] truncate">
-                {isRtl ? "كلمات ولحن وWAV" : "Lyrics, beat & WAV"}
-              </div>
-            </div>
-            {!isAllPaidUnlocked && <Lock className="w-3.5 h-3.5 text-amber-300 shrink-0" />}
-          </button>
-
-          <button
-            type="button"
-            onClick={() => {
-              onClose();
               onOpenAppBuilder();
             }}
             className="p-2.5 rounded-xl luxury-surface border border-[#6366F1]/35 hover:border-[#6366F1] flex items-center gap-2 text-start transition-all"
@@ -384,30 +358,6 @@ export function VaultDrawer({
             type="button"
             onClick={() => {
               onClose();
-              onOpenSocialAutoReply();
-            }}
-            className="col-span-2 p-2.5 rounded-xl bg-gradient-to-r from-[#0F2419] via-[#101826] to-[#11192A] border border-emerald-400/45 hover:border-emerald-300 flex items-center gap-2.5 text-start transition-all"
-          >
-            <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-[#25D366] to-[#1877F2] text-white flex items-center justify-center shrink-0">
-              <MessageCircle className="w-4 h-4" />
-            </div>
-            <div className="min-w-0 flex-1">
-              <div className="text-[11px] font-bold text-emerald-100 truncate">
-                {isRtl ? "خدمة العملاء وربط الحسابات" : "Customer Service & Auto-Reply"}
-              </div>
-              <div className="text-[9px] text-emerald-200/75 truncate">
-                {isRtl
-                  ? "ربط واتساب · فيسبوك · إنستقرام · تويتر"
-                  : "WhatsApp · Facebook · Instagram · Twitter"}
-              </div>
-            </div>
-            {!isAllPaidUnlocked && <Lock className="w-3.5 h-3.5 text-amber-300 shrink-0" />}
-          </button>
-
-          <button
-            type="button"
-            onClick={() => {
-              onClose();
               onOpenPayments();
             }}
             className="col-span-2 p-2.5 rounded-xl bg-gradient-to-r from-[#071D17] via-[#0B1726] to-[#0D1226] border border-emerald-500/45 hover:border-[#38BDF8] flex items-center gap-2.5 text-start transition-all"
@@ -421,8 +371,8 @@ export function VaultDrawer({
               </div>
               <div className="text-[9px] text-emerald-200/85 truncate">
                 {isRtl
-                  ? "ملفات PDF · الشخصيات · التطبيقات · المواقع · الألعاب · الواجب · الأغاني · خدمة العملاء"
-                  : "PDFs · Characters · Apps · Sites · Games · Study · Songs · Auto-Reply"}
+                  ? "ملفات PDF · الشخصيات · التطبيقات · المواقع · الألعاب · الواجب والمذاكرة"
+                  : "PDFs · Characters · Apps · Sites · Games · Study"}
               </div>
             </div>
           </button>
@@ -460,7 +410,6 @@ export function VaultDrawer({
                 { id: "pdfs", icon: FileText, label: isRtl ? "ملفات PDF" : "PDFs", count: pdfs.length },
                 { id: "games", icon: Gamepad2, label: isRtl ? "الألعاب" : "Games", count: onlyGames.length },
                 { id: "homework", icon: GraduationCap, label: isRtl ? "الواجب" : "Study", count: homeworkItems.length },
-                { id: "songs", icon: Music2, label: isRtl ? "الأغاني" : "Songs", count: songItems.length },
                 { id: "apps", icon: Layers, label: strings.tabApps, count: onlyApps.length },
                 { id: "websites", icon: Globe, label: strings.tabWebsites, count: onlyWebsites.length },
               ] as const
@@ -967,71 +916,10 @@ export function VaultDrawer({
             </>
           )}
 
-          {tab === "songs" && (
-            <>
-              {songItems.length > 0 && (
-                <div className="flex items-center justify-between text-xs text-[#9CA3AF] pb-1">
-                  <span className="tabular-nums">{songItems.length}</span>
-                  <button
-                    type="button"
-                    onClick={onClearSongs}
-                    className="min-h-[36px] px-2.5 rounded-lg text-red-400 hover:bg-red-500/10 transition-colors"
-                  >
-                    {strings.clearAll}
-                  </button>
-                </div>
-              )}
-              {songItems.length === 0 ? (
-                <p className="text-sm text-[#9CA3AF] text-center py-12 px-4">
-                  {isRtl
-                    ? "لا توجد أغاني محفوظة بعد — افتح صانع الأغاني وألّف أول أغنية!"
-                    : "No saved songs yet."}
-                </p>
-              ) : (
-                songItems.map((song) => (
-                  <div
-                    key={song.id}
-                    className="p-3 rounded-xl bg-[#10162C] border border-violet-400/30 hover:border-violet-300/65 transition-colors space-y-2"
-                  >
-                    <div className="flex items-center gap-2 min-w-0">
-                      <Music2 className="w-4 h-4 text-violet-300 shrink-0" />
-                      <div className="text-sm font-bold text-[#F1F5F9] truncate">
-                        {song.title}
-                      </div>
-                    </div>
-                    <div className="text-[11px] text-[#9CA3AF]">
-                      {song.style} · {song.bpm} BPM
-                    </div>
-                    <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-white/10">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          onClose();
-                          onOpenSongItem(song);
-                        }}
-                        className="min-h-[34px] px-3 rounded-lg bg-violet-500/25 border border-violet-400/45 text-violet-100 text-xs font-bold inline-flex items-center gap-1.5"
-                      >
-                        <Play className="w-3 h-3 fill-current" />
-                        <span>{isRtl ? "استماع" : "Play"}</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => onDeleteSong(song.id)}
-                        className="min-h-[34px] min-w-[34px] flex items-center justify-center rounded-lg text-[#9CA3AF] hover:text-red-400 hover:bg-red-500/10"
-                        aria-label={strings.deleteItem}
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                  </div>
-                ))
-              )}
-            </>
-          )}
         </div>
 
         {/* Optional full private-device data wipe */}
-        {onWipeAllData && (chats.length > 0 || savedApps.length > 0 || mediaItems.length > 0 || homeworkItems.length > 0 || songItems.length > 0) && (
+        {onWipeAllData && (chats.length > 0 || savedApps.length > 0 || mediaItems.length > 0 || homeworkItems.length > 0) && (
           <div className="shrink-0 px-4 py-2.5 border-t border-white/10 bg-[#070A16]">
             {!confirmWipe ? (
               <button

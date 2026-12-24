@@ -23,8 +23,7 @@ import { GameStudioModal } from "./components/GameStudioModal";
 import { HomeworkModal } from "./components/HomeworkModal";
 import { LiveStiMAiModal } from "./components/LiveStiMAiModal";
 import { OfflineIndicator } from "./components/PWAInstallButton";
-import { SongStudioModal } from "./components/SongStudioModal";
-import { SocialAutoReplyModal } from "./components/SocialAutoReplyModal";
+import { OwnerApprovalAlertModal } from "./components/OwnerApprovalAlertModal";
 import { VaultDrawer } from "./components/VaultDrawer";
 import { VodafoneCashModal } from "./components/VodafoneCashModal";
 import { WebsiteBuilderModal } from "./components/WebsiteBuilderModal";
@@ -37,23 +36,20 @@ import {
   syncServerUserProfileOnce,
   type StoredUserProfile,
 } from "./components/WelcomeGateModal";
-import { authFetch, type UserAccount } from "./lib/authClient";
+import { authFetch, authHeaders, type AccountPaymentOrder, type UserAccount } from "./lib/authClient";
 import { LANGUAGE_OPTIONS, getUiStrings } from "./lib/i18n";
 import {
   clearAllChats,
   clearAllHomework,
-  clearAllSongs,
   clearMediaByKind,
   deleteAppById,
   deleteChatById,
   deleteHomeworkById,
   deleteMediaItemById,
-  deleteSongById,
   getAllApps,
   getAllChats,
   getAllHomework,
   getAllMedia,
-  getAllSongs,
   saveAppItem,
   saveChat,
   saveMediaItem,
@@ -66,7 +62,6 @@ import type {
   SavedAppItem,
   SavedHomeworkItem,
   SavedMediaItem,
-  SavedSongItem,
 } from "./types/stimai";
 
 function createId(prefix: string): string {
@@ -84,16 +79,6 @@ function fileToBase64(file: Blob): Promise<string> {
     reader.onerror = () => reject(reader.error);
     reader.readAsDataURL(file);
   });
-}
-
-function detectMediaIntent(prompt: string): "chat" | "make_song" {
-  const lower = prompt.toLowerCase();
-  const wantsSong =
-    /(اعمل|اعملي|اعملنا|اصنع|صمم|سوي|سويلي|ألف|الف|اكتب|أنشئ|انشئ|غني|عايز|عاوز|ممكن|بدي|ابي|ابغى|اريد|أريد).{0,25}(أغنية|اغنية|أغنيه|اغنيه|أغاني|اغاني|الاغاني|الأغاني|الاغني|أغني|اغني|مهرجان|تراك|راب|لحن|نشيد)|^(أغنية|اغنية|أغنيه|اغنيه|أغاني|اغاني)\b|make\s*(me\s*)?(a\s*)?song|create\s*(a\s*)?song|compose\s*(a\s*)?song|write\s*(me\s*)?(a\s*)?song/i.test(
-      lower
-    );
-  if (wantsSong) return "make_song";
-  return "chat";
 }
 
 function detectAppIntent(
@@ -179,7 +164,6 @@ export default function App() {
   const [mediaItems, setMediaItems] = useState<SavedMediaItem[]>([]);
   const [savedApps, setSavedApps] = useState<SavedAppItem[]>([]);
   const [homeworkItems, setHomeworkItems] = useState<SavedHomeworkItem[]>([]);
-  const [songItems, setSongItems] = useState<SavedSongItem[]>([]);
 
   const [inputText, setInputText] = useState("");
   const [attached, setAttached] = useState<AttachedMedia | null>(null);
@@ -198,9 +182,6 @@ export default function App() {
   const [launchGameItem, setLaunchGameItem] = useState<SavedAppItem | null>(null);
   const [homeworkOpen, setHomeworkOpen] = useState(false);
   const [launchHomeworkItem, setLaunchHomeworkItem] = useState<SavedHomeworkItem | null>(null);
-  const [songStudioOpen, setSongStudioOpen] = useState(false);
-  const [launchSongItem, setLaunchSongItem] = useState<SavedSongItem | null>(null);
-  const [socialAutoReplyOpen, setSocialAutoReplyOpen] = useState(false);
   const [paymentsOpen, setPaymentsOpen] = useState(false);
   const [accountOpen, setAccountOpen] = useState(false);
   const [account, setAccount] = useState<UserAccount | null>(null);
@@ -212,6 +193,9 @@ export default function App() {
   );
   const [splashVisible, setSplashVisible] = useState(true);
   const [activePaidServices, setActivePaidServices] = useState<Record<string, number>>({});
+  const [ownerPendingRequests, setOwnerPendingRequests] = useState<AccountPaymentOrder[]>([]);
+  const [snoozedOwnerIds, setSnoozedOwnerIds] = useState<string[]>([]);
+  const [ownerCodeExportAvailable, setOwnerCodeExportAvailable] = useState(false);
   const [expiryTick, setExpiryTick] = useState(() => Date.now());
 
   const isAllPaidUnlocked = useMemo(() => {
@@ -222,8 +206,6 @@ export default function App() {
       "app_builder",
       "website_builder",
       "game_builder",
-      "social_auto_reply",
-      "songs",
       "pdf_chat",
     ].some((k) => {
       const until = activePaidServices[k];
@@ -294,7 +276,7 @@ export default function App() {
         });
     };
     fetchStatus();
-    const pollId = !isAllPaidUnlocked ? window.setInterval(fetchStatus, 12000) : 0;
+    const pollId = !isAllPaidUnlocked ? window.setInterval(fetchStatus, 3500) : 0;
     const onFocus = () => fetchStatus();
     window.addEventListener("focus", onFocus);
     return () => {
@@ -304,8 +286,133 @@ export default function App() {
     };
   }, [userProfile, account, companionOpen, paymentsOpen, isAllPaidUnlocked]);
 
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  // Real-time Owner VIP incoming payment request alerts (SSE stream + 5s polling fallback)
+  useEffect(() => {
+    if (!account?.isOwnerVip) {
+      setOwnerPendingRequests([]);
+      setOwnerCodeExportAvailable(false);
+      return;
+    }
+    let active = true;
+    let streamController: AbortController | null = null;
+    let reconnectTimer = 0;
+
+    authFetch("/api/owner/export-code-status")
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (active && data && typeof data.available === "boolean") {
+          setOwnerCodeExportAvailable(data.available);
+        }
+      })
+      .catch(() => {});
+
+    const applyRequests = (list: unknown) => {
+      if (!active || !Array.isArray(list)) return;
+      const pending = (list as AccountPaymentOrder[]).filter((r) => r.status === "pending");
+      setOwnerPendingRequests(pending);
+    };
+
+    const fetchPending = () => {
+      authFetch("/api/payments/admin-pending")
+        .then((r) => (r.ok ? r.json() : null))
+        .then((data) => {
+          if (data?.requests) applyRequests(data.requests);
+        })
+        .catch(() => {});
+    };
+
+    const connectStream = async () => {
+      if (!active) return;
+      streamController?.abort();
+      const ctrl = new AbortController();
+      streamController = ctrl;
+      try {
+        const res = await fetch("/api/payments/admin-stream", {
+          method: "GET",
+          credentials: "include",
+          headers: authHeaders(),
+          signal: ctrl.signal,
+        });
+        if (!res.ok || !res.body) {
+          throw new Error("stream_unavailable");
+        }
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = "";
+        while (active) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          let idx = buffer.indexOf("\n\n");
+          while (idx !== -1) {
+            const rawEvent = buffer.slice(0, idx);
+            buffer = buffer.slice(idx + 2);
+            for (const line of rawEvent.split("\n")) {
+              if (line.startsWith("data:")) {
+                const jsonStr = line.slice(5).trim();
+                if (jsonStr) {
+                  try {
+                    const evt = JSON.parse(jsonStr) as {
+                      type?: string;
+                      requests?: AccountPaymentOrder[];
+                      ownerCodeExportAvailable?: boolean;
+                    };
+                    if (evt.requests) applyRequests(evt.requests);
+                    if (
+                      evt.type === "new_request" &&
+                      Array.isArray(evt.requests) &&
+                      typeof Notification !== "undefined" &&
+                      Notification.permission === "granted"
+                    ) {
+                      const newestPending = evt.requests.find((r) => r.status === "pending");
+                      if (newestPending) {
+                        try {
+                          new Notification("طلب دفع جديد — STiMAi", {
+                            body: `هل تريد الموافقة على ${newestPending.buyerName || "مشتري"}؟ (${newestPending.amountEgp} ج.م · كاش: ${newestPending.senderPhone})`,
+                            tag: `stimai-pay-${newestPending.id}`,
+                          });
+                        } catch {
+                          // Ignore notification construction failure on restricted browsers
+                        }
+                      }
+                    }
+                    if (typeof evt.ownerCodeExportAvailable === "boolean") {
+                      setOwnerCodeExportAvailable(evt.ownerCodeExportAvailable);
+                    }
+                  } catch {
+                    // Ignore malformed chunk
+                  }
+                }
+              }
+            }
+            idx = buffer.indexOf("\n\n");
+          }
+        }
+      } catch {
+        // Reconnect quietly below
+      }
+      if (active) {
+        reconnectTimer = window.setTimeout(connectStream, 4000);
+      }
+    };
+
+    fetchPending();
+    void connectStream();
+    const fallbackPoll = window.setInterval(fetchPending, 5000);
+    const onFocus = () => fetchPending();
+    window.addEventListener("focus", onFocus);
+
+    return () => {
+      active = false;
+      streamController?.abort();
+      if (reconnectTimer) window.clearTimeout(reconnectTimer);
+      window.clearInterval(fallbackPoll);
+      window.removeEventListener("focus", onFocus);
+    };
+  }, [account?.id, account?.isOwnerVip]);
+
   const pdfInputRef = useRef<HTMLInputElement | null>(null);
+  const imageInputRef = useRef<HTMLInputElement | null>(null);
   const scrollEndRef = useRef<HTMLDivElement | null>(null);
   const langMenuRef = useRef<HTMLDivElement | null>(null);
 
@@ -340,20 +447,18 @@ export default function App() {
     let mounted = true;
     (async () => {
       try {
-        const [loadedChats, loadedMedia, loadedApps, loadedHomework, loadedSongs] =
+        const [loadedChats, loadedMedia, loadedApps, loadedHomework] =
           await Promise.all([
             getAllChats(),
             getAllMedia(),
             getAllApps(),
             getAllHomework().catch(() => [] as SavedHomeworkItem[]),
-            getAllSongs().catch(() => [] as SavedSongItem[]),
           ]);
         if (!mounted) return;
         setChats(loadedChats);
         setMediaItems(loadedMedia);
         setSavedApps(loadedApps);
         setHomeworkItems(loadedHomework);
-        setSongItems(loadedSongs);
         if (loadedChats.length > 0) {
           setActiveChatId(loadedChats[0].id);
           setActiveAppId(loadedChats[0].activeAppId);
@@ -670,23 +775,6 @@ export default function App() {
     setHomeworkItems([]);
   };
 
-  const handleSongSaved = (item: SavedSongItem) => {
-    setSongItems((prev) => {
-      const rest = prev.filter((s) => s.id !== item.id);
-      return [item, ...rest].sort((a, b) => b.createdAt - a.createdAt);
-    });
-  };
-
-  const handleDeleteSong = async (id: string) => {
-    await deleteSongById(id).catch(() => {});
-    setSongItems((prev) => prev.filter((s) => s.id !== id));
-  };
-
-  const handleClearSongs = async () => {
-    await clearAllSongs().catch(() => {});
-    setSongItems([]);
-  };
-
   const handleClearWebsites = async () => {
     const siteItems = savedApps.filter((a) => a.kind === "website");
     if (siteItems.length === 0) return;
@@ -713,7 +801,6 @@ export default function App() {
     await Promise.all([
       clearAllChats().catch(() => {}),
       clearAllHomework().catch(() => {}),
-      clearAllSongs().catch(() => {}),
       clearMediaByKind("image").catch(() => {}),
       clearMediaByKind("video").catch(() => {}),
       clearMediaByKind("pdf").catch(() => {}),
@@ -724,20 +811,17 @@ export default function App() {
     setSavedApps([]);
     setMediaItems([]);
     setHomeworkItems([]);
-    setSongItems([]);
     setMessages([]);
     setActiveAppId(undefined);
     setLaunchAppId(null);
     setLaunchSiteId(null);
     setLaunchGameItem(null);
     setLaunchHomeworkItem(null);
-    setLaunchSongItem(null);
     setShareAppItem(null);
     setAppBuilderOpen(false);
     setWebsiteBuilderOpen(false);
     setGameStudioOpen(false);
     setHomeworkOpen(false);
-    setSongStudioOpen(false);
     setActiveChatId(createId("chat"));
   };
 
@@ -748,27 +832,33 @@ export default function App() {
 
     const isPdf =
       file.type === "application/pdf" || file.name.toLowerCase().endsWith(".pdf");
-    const isImage = file.type.startsWith("image/");
+    const isImage = /^image\/(jpeg|png|webp)$/i.test(file.type) ||
+      /\.(jpe?g|png|webp)$/i.test(file.name);
 
-    if (isPdf) {
-      if (!requirePaidOrOpenModal()) return;
-      if (file.size > 20 * 1024 * 1024) {
+    if (isImage) {
+      if (file.size > 10 * 1024 * 1024) {
         setStatusNote(
           language.startsWith("ar")
-            ? "حجم ملف PDF كبير جداً (الحد الأقصى 20 ميجابايت)."
-            : "PDF file is too large (max 20 MB)."
+            ? "حجم الصورة كبير جداً (الحد الأقصى 10 ميجابايت)."
+            : "Image file is too large (max 10 MB)."
         );
         return;
       }
+      const mimeType =
+        file.type === "image/png" || /\.png$/i.test(file.name)
+          ? "image/png"
+          : file.type === "image/webp" || /\.webp$/i.test(file.name)
+          ? "image/webp"
+          : "image/jpeg";
       const base64 = await fileToBase64(file);
       const previewUrl = URL.createObjectURL(file);
-      const mediaId = createId("pdf");
+      const mediaId = createId("img");
       const saved: SavedMediaItem = {
         id: mediaId,
-        kind: "pdf",
-        title: file.name.replace(/\.pdf$/i, "") || "PDF Document",
+        kind: "image",
+        title: file.name.replace(/\.[^.]+$/, "") || "Photo",
         source: "uploaded",
-        mimeType: "application/pdf",
+        mimeType,
         blob: file,
         createdAt: Date.now(),
       };
@@ -776,8 +866,8 @@ export default function App() {
       setMediaItems((prev) => [saved, ...prev]);
       setAttached({
         id: mediaId,
-        kind: "pdf",
-        mimeType: "application/pdf",
+        kind: "image",
+        mimeType,
         base64,
         previewUrl,
         fileName: saved.title,
@@ -787,74 +877,47 @@ export default function App() {
       return;
     }
 
-    if (!isImage) {
+    if (!isPdf) {
       setStatusNote(
         language.startsWith("ar")
-          ? "تم إزالة الفيديوهات — يمكنك إرسال صور (مجاناً) أو ملفات PDF (للمشتركين)."
-          : "Videos were removed — upload an image (free) or a PDF (subscribers)."
+          ? "يمكنك إرفاق صورة (JPG / PNG / WebP) في الشات العادي مجاناً، أو ملف PDF للمشتركين."
+          : "Attach a JPG/PNG/WebP image (free) or a PDF document (subscribers)."
       );
       return;
     }
 
-    // Regular image sending in chat is FREE (compress oversized mobile photos so sending stays fast)
-    let uploadBlob: Blob = file;
-    let uploadMime = file.type || "image/jpeg";
-    if (file.size > 2.5 * 1024 * 1024 && /^image\/(jpeg|jpg|png|webp)$/i.test(uploadMime)) {
-      try {
-        const tmpUrl = URL.createObjectURL(file);
-        const img = await new Promise<HTMLImageElement>((resolve, reject) => {
-          const el = new Image();
-          el.onload = () => resolve(el);
-          el.onerror = reject;
-          el.src = tmpUrl;
-        });
-        URL.revokeObjectURL(tmpUrl);
-        const maxSide = 1600;
-        const scale = Math.min(1, maxSide / Math.max(img.naturalWidth || 1, img.naturalHeight || 1));
-        const canvas = document.createElement("canvas");
-        canvas.width = Math.max(1, Math.round((img.naturalWidth || 1) * scale));
-        canvas.height = Math.max(1, Math.round((img.naturalHeight || 1) * scale));
-        const ctx = canvas.getContext("2d");
-        if (ctx) {
-          ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-          const jpegBlob = await new Promise<Blob | null>((resolve) =>
-            canvas.toBlob(resolve, "image/jpeg", 0.85)
-          );
-          if (jpegBlob && jpegBlob.size < file.size) {
-            uploadBlob = jpegBlob;
-            uploadMime = "image/jpeg";
-          }
-        }
-      } catch {
-        // Fallback to original file if browser canvas cannot decode
-      }
+    if (!requirePaidOrOpenModal()) return;
+    if (file.size > 20 * 1024 * 1024) {
+      setStatusNote(
+        language.startsWith("ar")
+          ? "حجم ملف PDF كبير جداً (الحد الأقصى 20 ميجابايت)."
+          : "PDF file is too large (max 20 MB)."
+      );
+      return;
     }
-
-    const base64 = await fileToBase64(uploadBlob);
-    const previewUrl = URL.createObjectURL(uploadBlob);
-    const mediaId = createId("image");
-
+    const base64 = await fileToBase64(file);
+    const previewUrl = URL.createObjectURL(file);
+    const mediaId = createId("pdf");
     const saved: SavedMediaItem = {
       id: mediaId,
-      kind: "image",
-      title: file.name.replace(/\.[^/.]+$/, "") || "STiMAi Image",
+      kind: "pdf",
+      title: file.name.replace(/\.pdf$/i, "") || "PDF Document",
       source: "uploaded",
-      mimeType: uploadMime,
-      blob: uploadBlob,
+      mimeType: "application/pdf",
+      blob: file,
       createdAt: Date.now(),
     };
     await saveMediaItem(saved).catch(() => {});
     setMediaItems((prev) => [saved, ...prev]);
-
     setAttached({
       id: mediaId,
-      kind: "image",
-      mimeType: saved.mimeType,
+      kind: "pdf",
+      mimeType: "application/pdf",
       base64,
       previewUrl,
       fileName: saved.title,
-      fileSize: uploadBlob.size,
-      blob: uploadBlob,
+      fileSize: file.size,
+      blob: file,
     });
   };
 
@@ -899,7 +962,9 @@ export default function App() {
       text ||
       (currentAttachment?.kind === "pdf"
         ? "اقرأ ملف PDF ده بالكامل ولخصه واشرحه بدقة ووضوح."
-        : "حلل هذه الصورة واشرحها بالتفصيل.");
+        : currentAttachment?.kind === "image"
+        ? "شوف الصورة دي واشرحلي اللي فيها بالتفصيل ووضوح."
+        : "");
 
     const userMsg: ChatMessage = {
       id: createId("msg"),
@@ -947,7 +1012,6 @@ export default function App() {
           Boolean(currentActiveApp) && !isActiveWebsite,
           Boolean(currentAttachment)
         );
-    const intent = detectMediaIntent(promptText);
 
     try {
       if (websiteIntent) {
@@ -1161,30 +1225,8 @@ export default function App() {
         );
         setMessages(finalMessages);
         await persistCurrentChat(currentChatId, finalMessages, appItem.id);
-      } else if (intent === "make_song") {
-        if (!requirePaidOrOpenModal()) {
-          const lockedMsg = language.startsWith("ar")
-            ? "صانع الأغاني ميزة مدفوعة — اشترك عبر اتصالات كاش لتفعيل جميع المميزات لمدة شهر واحد (30 يوم) وبعدها تقفل تلقائياً."
-            : "AI Song Studio is a paid feature — subscribe via Etisalat Cash for 1 month (30 days) to unlock.";
-          const finalMessages = initialMessages.map((m) =>
-            m.id === assistantMsgId ? { ...m, text: lockedMsg } : m
-          );
-          setMessages(finalMessages);
-          await persistCurrentChat(currentChatId, finalMessages);
-          return;
-        }
-        setLaunchSongItem(null);
-        setSongStudioOpen(true);
-        const msgText = language.startsWith("ar")
-          ? "فتحتلك **استوديو الأغاني (غناء + مزيكا)** حالاً! اكتب فكرة الأغنية أو كلماتها واختار الستايل وصوت المغني وهتتجهز وتشتغل فوراً 🎵"
-          : "I opened the **AI Song Studio (Vocals + Music)** for you! Describe your song and pick a style and voice to create it right away 🎵";
-        const finalMessages = initialMessages.map((m) =>
-          m.id === assistantMsgId ? { ...m, text: msgText } : m
-        );
-        setMessages(finalMessages);
-        await persistCurrentChat(currentChatId, finalMessages);
       } else {
-        // Streaming fast Q&A (Free: text + images | Paid: PDF analysis)
+        // Streaming fast Q&A (Free: text chat | Paid: PDF analysis)
         const res = await authFetch("/api/chat", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -1294,10 +1336,15 @@ export default function App() {
           <button
             type="button"
             onClick={() => setDrawerOpen(true)}
-            className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl luxury-surface border border-[#CBD5E1]/18 text-[#E2E8F0] hover:border-[#6366F1]/70 hover:text-[#A5B4FC] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#6366F1]"
+            className="relative min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl luxury-surface border border-[#CBD5E1]/18 text-[#E2E8F0] hover:border-[#6366F1]/70 hover:text-[#A5B4FC] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#6366F1]"
             aria-label={strings.menuTitle}
           >
             <Menu className="w-5 h-5" />
+            {account?.isOwnerVip && ownerPendingRequests.length > 0 && (
+              <span className="absolute -top-1.5 -end-1.5 min-w-[20px] h-5 px-1 rounded-full bg-red-500 text-white text-[10px] font-extrabold flex items-center justify-center tabular-nums shadow-lg">
+                {ownerPendingRequests.length}
+              </span>
+            )}
           </button>
           <div className="flex items-center gap-2.5 shrink-0">
             <img
@@ -1707,9 +1754,9 @@ export default function App() {
           >
             {/* Hidden Free Image File Input */}
             <input
-              ref={fileInputRef}
+              ref={imageInputRef}
               type="file"
-              accept="image/*"
+              accept="image/jpeg,image/png,image/webp"
               onChange={handleFileChange}
               className="hidden"
             />
@@ -1760,15 +1807,15 @@ export default function App() {
             </div>
 
             <div className="flex items-center gap-2">
-              {/* Free Image Upload Button */}
+              {/* Free Photo Upload Button (AI Vision inside normal chat) */}
               <button
                 type="button"
-                onClick={() => fileInputRef.current?.click()}
-                className="min-h-[36px] px-3 rounded-lg luxury-surface border border-[#CBD5E1]/18 text-[#E2E8F0] hover:border-[#6366F1]/65 hover:text-[#A5B4FC] inline-flex items-center gap-1.5 text-xs font-semibold transition-colors"
-                aria-label={language.startsWith("ar") ? "إرسال صورة (مجاني)" : "Send image (free)"}
+                onClick={() => imageInputRef.current?.click()}
+                className="min-h-[36px] px-3 rounded-lg luxury-surface border border-emerald-400/35 text-emerald-200 hover:border-emerald-300 inline-flex items-center gap-1.5 text-xs font-bold transition-colors"
+                aria-label={language.startsWith("ar") ? "إرسال صورة ليشوفها" : "Send photo"}
               >
-                <ImagePlus className="w-4 h-4 text-[#38BDF8] shrink-0" />
-                <span>{language.startsWith("ar") ? "إرسال صورة (مجاني)" : "Image (Free)"}</span>
+                <ImagePlus className="w-4 h-4 shrink-0" />
+                <span>{language.startsWith("ar") ? "صورة" : "Photo"}</span>
               </button>
 
               {/* Paid PDF Upload Button */}
@@ -1802,7 +1849,6 @@ export default function App() {
         mediaItems={mediaItems}
         savedApps={savedApps}
         homeworkItems={homeworkItems}
-        songItems={songItems}
         onSelectChat={handleSelectChat}
         onDeleteChat={handleDeleteChat}
         onClearChats={handleClearChats}
@@ -1823,13 +1869,6 @@ export default function App() {
         }}
         onDeleteHomework={handleDeleteHomework}
         onClearHomework={handleClearHomework}
-        onOpenSongItem={(song) => {
-          if (!requirePaidOrOpenModal()) return;
-          setLaunchSongItem(song);
-          setSongStudioOpen(true);
-        }}
-        onDeleteSong={handleDeleteSong}
-        onClearSongs={handleClearSongs}
         onShareApp={(app) => {
           if (requirePaidOrOpenModal()) handleOpenShareApp(app);
         }}
@@ -1860,17 +1899,11 @@ export default function App() {
           setLaunchHomeworkItem(null);
           setHomeworkOpen(true);
         }}
-        onOpenSongStudio={() => {
-          if (!requirePaidOrOpenModal()) return;
-          setLaunchSongItem(null);
-          setSongStudioOpen(true);
-        }}
         onOpenAccount={() => setAccountOpen(true)}
         accountName={account?.name}
         isAllPaidUnlocked={isAllPaidUnlocked}
-        onOpenSocialAutoReply={() => {
-          if (requirePaidOrOpenModal()) setSocialAutoReplyOpen(true);
-        }}
+        ownerCodeExportAvailable={ownerCodeExportAvailable}
+        onOwnerCodeHidden={() => setOwnerCodeExportAvailable(false)}
         onOpenPayments={() => setPaymentsOpen(true)}
         onWipeAllData={handleWipeAllMyData}
       />
@@ -1922,27 +1955,6 @@ export default function App() {
         onHomeworkSaved={handleHomeworkSaved}
       />
 
-      {/* AI Song Studio */}
-      <SongStudioModal
-        open={songStudioOpen && isAllPaidUnlocked}
-        onClose={() => {
-          setSongStudioOpen(false);
-          setLaunchSongItem(null);
-        }}
-        language={language}
-        strings={strings}
-        initialSong={launchSongItem}
-        onSongSaved={handleSongSaved}
-      />
-
-      {/* Consent-Gated WhatsApp & Facebook Auto-Reply Hub */}
-      <SocialAutoReplyModal
-        open={socialAutoReplyOpen && isAllPaidUnlocked}
-        onClose={() => setSocialAutoReplyOpen(false)}
-        language={language}
-        strings={strings}
-      />
-
       {/* Etisalat Cash Payment & Auto WhatsApp Approval Hub */}
       <VodafoneCashModal
         open={paymentsOpen}
@@ -1950,6 +1962,12 @@ export default function App() {
         strings={strings}
         account={account}
         onActiveServicesChange={setActivePaidServices}
+        onOpenAccount={() => {
+          setPaymentsOpen(false);
+          setAccountOpen(true);
+        }}
+        ownerCodeExportAvailable={ownerCodeExportAvailable}
+        onOwnerCodeHidden={() => setOwnerCodeExportAvailable(false)}
       />
 
       {/* Personal Account Modal (Sign Up, Sign In, Phone Recovery, Saved Orders) */}
@@ -2030,6 +2048,23 @@ export default function App() {
         onClose={() => setShareAppItem(null)}
         onAppPublished={handleAppPublished}
       />
+
+      {/* Real-time Owner Approval Popup ("هل تريد تشغيل التطبيق لـ ...؟ نعم / لا") */}
+      {account?.isOwnerVip && (
+        <OwnerApprovalAlertModal
+          pendingRequests={ownerPendingRequests.filter(
+            (r) => !snoozedOwnerIds.includes(r.id)
+          )}
+          strings={strings}
+          onDecisionDone={(requestId) => {
+            setOwnerPendingRequests((prev) => prev.filter((r) => r.id !== requestId));
+            setSnoozedOwnerIds((prev) => prev.filter((id) => id !== requestId));
+          }}
+          onSnooze={(requestId) => {
+            setSnoozedOwnerIds((prev) => (prev.includes(requestId) ? prev : [...prev, requestId]));
+          }}
+        />
+      )}
 
       <OfflineIndicator strings={strings} />
     </div>
